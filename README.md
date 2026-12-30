@@ -109,7 +109,7 @@ Android 8.0 以上的离线应用使用提醒工具。包名 `app.timeguard.andr
 - `android-ci.yml`：主分支、版本标签、面向主分支的 PR 和手动触发；运行规则测试、构建并用一次性证书校验 APK（含无网络权限检查）、版本与包名一致性检查，以及 API 26/30/35 的 Robolectric 框架测试。测试依赖与 Robolectric SDK jar 带缓存，失败时保留测试报告附件。
 - `codeql.yml`：对 Java 源码执行 CodeQL 安全扫描。
 - `dependency-review.yml`：在 PR 中检查新增依赖的高危漏洞。
-- Dependabot 按月检查 Actions 与 Gradle 依赖，次要和补丁更新分组提交，Gradle 大版本（含 AGP、Gradle Wrapper）需人工评估。
+- Dependabot 按月检查 Actions 与 Gradle 依赖，次要和补丁更新分组提交；Gradle 大版本以及 AGP、Gradle Wrapper 工具链更新暂缓自动升级，需人工评估。
 
 ### 模块
 
