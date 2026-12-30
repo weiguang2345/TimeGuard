@@ -1,0 +1,44 @@
+Verifies
+Verified using v1 scheme (JAR signing): false
+Verified using v2 scheme (APK Signature Scheme v2): true
+Verified using v3 scheme (APK Signature Scheme v3): true
+Verified using v3.1 scheme (APK Signature Scheme v3.1): false
+Verified using v4 scheme (APK Signature Scheme v4): false
+Verified for SourceStamp: false
+Number of signers: 1
+Signer #1 certificate DN: CN=TimeGuard Local
+Signer #1 certificate SHA-256 digest: 8058d6acf55a6fcbb15085a6a6cd1f7c6896138109274d848c58937ebfe32168
+Signer #1 certificate SHA-1 digest: 3590a956f16da57e8e132f0e10a111dc375b43cd
+Signer #1 certificate MD5 digest: 81ad9db1afa1cad99f3bb63714da6ea7
+Signer #1 key algorithm: RSA
+Signer #1 key size (bits): 3072
+Signer #1 public key SHA-256 digest: 32725f1116c278fa16b2646cab92f81fb57bd0e301b60e920e0f9273c42dcd3c
+Signer #1 public key SHA-1 digest: eea221ac283f8111ab37932cf7fec04eed8a87af
+Signer #1 public key MD5 digest: b500a6ef036f55cf7a2841ae485c9138
+package: name='app.timeguard.android' versionCode='110' versionName='1.1.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+sdkVersion:'26'
+targetSdkVersion:'35'
+uses-permission: name='moe.shizuku.manager.permission.API_V23'
+uses-permission: name='android.permission.FOREGROUND_SERVICE'
+uses-permission: name='android.permission.FOREGROUND_SERVICE_SPECIAL_USE'
+uses-permission: name='android.permission.SYSTEM_ALERT_WINDOW'
+uses-permission: name='android.permission.POST_NOTIFICATIONS'
+uses-permission: name='android.permission.RECEIVE_BOOT_COMPLETED'
+application-label:'TimeGuard'
+application-icon-160:'res/mipmap-anydpi-v26/mark.xml'
+application-icon-65534:'res/mipmap-anydpi-v26/mark.xml'
+application: label='TimeGuard' icon='res/mipmap-anydpi-v26/mark.xml'
+launchable-activity: name='app.timeguard.android.Main'  label='' icon=''
+feature-group: label=''
+  uses-feature: name='android.hardware.faketouch'
+  uses-implied-feature: name='android.hardware.faketouch' reason='default feature for all apps'
+provides-component:'accessibility'
+main
+other-receivers
+other-services
+supports-screens: 'small' 'normal' 'large' 'xlarge'
+supports-any-density: 'true'
+locales: '--_--'
+densities: '160' '65534'
+Verification OK: archive alignment, version, launcher, permissions, application classes and provider.
+11e26e6a39655cff2cc4eb8a9142c85aa124ed7398aa8106d6c8e4ad8e1a6023  /mnt/data/TimeGuard-v1.1.0.apk

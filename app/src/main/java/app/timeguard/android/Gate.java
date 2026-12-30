@@ -1,0 +1,316 @@
+package app.timeguard.android;
+
+import android.content.*;
+import android.graphics.PixelFormat;
+import android.os.*;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.*;
+import android.widget.*;
+import java.util.*;
+
+final class Gate extends Ui {
+  final Engine engine;
+  final String id, block;
+  final boolean ext;
+  final WindowManager wm;
+  final LinearLayout root;
+  final ScrollView sc;
+  final int mode;
+  static final List<List<Policy.Question>> pool = Policy.pool();
+  final Random random = new Random();
+  EditText purpose, mins, answer;
+  LinearLayout step2, step3;
+  TextView go, message;
+  Policy.Question q;
+  int[] math;
+  int done;
+  TextView prompt;
+  long until;
+  boolean attached;
+
+  Gate(Engine e, String id, String reason, boolean ext) {
+    super(e.a.useA() ? e.a.watcher : e.a, e.d);
+    engine = e;
+    this.id = id;
+    block = reason;
+    this.ext = ext;
+    wm = c.getSystemService(WindowManager.class);
+    mode = d.n("unlock:" + id, 1);
+    root = col();
+    root.setBackgroundColor(bg);
+    root.setFitsSystemWindows(true);
+    LinearLayout body = col();
+    pad(body, 20, 25);
+    sc = scroll(body);
+    root.addView(sc, new LinearLayout.LayoutParams(-1, 0, 1));
+    LinearLayout top = add(body, row(), 0);
+    icon(top, id, 40);
+    LinearLayout info = flex(top, col(), 0);
+    add(info, tag("TimeGuard"), 0);
+    add(info, title(d.label(id)), 3);
+    add(body, text(!block.isEmpty() ? "先休息一下" : ext ? "时间到了" : "这次想做什么？", 24, ink, true), 26);
+    if (!block.isEmpty()) add(body, sub(block), 10);
+    if (block.isEmpty()) build(body);
+    TextView home = btn("返回桌面", false, e::home);
+    LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
+    hp.setMargins(dp(20), dp(6), dp(20), dp(16));
+    root.addView(home, hp);
+    root.setFocusableInTouchMode(true);
+    root.setOnKeyListener(
+        (v, k, ev) -> {
+          if (k == KeyEvent.KEYCODE_BACK) {
+            if (ev.getAction() == 1) e.home();
+            return true;
+          }
+          return false;
+        });
+  }
+
+  void build(LinearLayout body) {
+    LinearLayout first = add(body, panel(), 20);
+    add(first, tag(ext ? "加时理由" : "使用目的"), 0);
+    purpose = field("输入或选择用途", "", false);
+    String key = ext ? "more" : "tags";
+    List<String> tags = Options.tags(Options.get(d, key, id));
+    LinearLayout chips = strip(first);
+    Runnable display =
+        () -> {
+          chips.removeAllViews();
+          for (String s : tags)
+            chip(
+                chips,
+                s,
+                () -> {
+                  purpose.setText(s);
+                  purpose.setSelection(s.length());
+                });
+          chips.setVisibility(tags.isEmpty() ? View.GONE : View.VISIBLE);
+        };
+    display.run();
+    LinearLayout input = add(first, row(), 9);
+    flex(input, purpose, 0);
+    TextView plus =
+        btn(
+            "＋",
+            false,
+            () -> {
+              String value = purpose.getText().toString().trim();
+              if (value.isEmpty()
+                  || value.contains("\n")
+                  || value.contains("\r")
+                  || value.length() > 24
+                  || tags.size() >= 24
+                  || tags.contains(value)) {
+                engine.a.toast("请输入不重复的标签，最多 24 字、24 项");
+                return;
+              }
+              tags.add(value);
+              String target = d.p.contains(key + ":" + id) ? key + ":" + id : key;
+              d.p.edit().putString(target, String.join("\n", tags)).apply();
+              display.run();
+              engine.a.toast(target.equals(key) ? "已添加到全局标签" : "已添加到应用标签");
+              chips.post(
+                  () -> ((HorizontalScrollView) chips.getParent()).fullScroll(View.FOCUS_RIGHT));
+            });
+    plus.setContentDescription("保存为常用标签");
+    LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(dp(46), -2);
+    plusParams.leftMargin = dp(8);
+    input.addView(plus, plusParams);
+    step2 = add(body, panel(), 12);
+    add(step2, tag("使用时长"), 0);
+    LinearLayout times = strip(step2);
+    mins = field("自定义时长（分钟）", "", true);
+    for (String n : Options.get(d, "quick", id).split(","))
+      chip(
+          times,
+          n + " 分钟",
+          () -> {
+            mins.setText(n);
+            if (mode == 1) focusAnswer();
+          });
+    add(step2, mins, 9);
+    step3 = add(body, panel(), 15);
+    math = Options.math(Options.get(d, "math", id));
+    answer = field("填写答案", "", true);
+    if (mode == 1) {
+      prompt = add(step3, title(""), 0);
+      nextQuestion();
+      add(step3, answer, 10);
+      answer.setImeOptions(EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+      answer.setOnEditorActionListener(
+          (v, action, ev) -> {
+            if (ev != null) {
+              int k = ev.getKeyCode();
+              if (k != KeyEvent.KEYCODE_ENTER && k != KeyEvent.KEYCODE_NUMPAD_ENTER) return false;
+              if (ev.getAction() != KeyEvent.ACTION_DOWN || ev.getRepeatCount() != 0) return true;
+            } else if (action != EditorInfo.IME_ACTION_DONE
+                && action != EditorInfo.IME_ACTION_GO
+                && action != EditorInfo.IME_NULL
+                && action != EditorInfo.IME_ACTION_NEXT
+                && action != EditorInfo.IME_ACTION_SEND) return false;
+            submit();
+            return true;
+          });
+    } else if (mode == 2) add(step3, tag("冷静期"), 0);
+    message = add(step3, sub(""), 6);
+    mins.setImeOptions(mode == 1 ? EditorInfo.IME_ACTION_NEXT : EditorInfo.IME_ACTION_DONE);
+    mins.setOnEditorActionListener(
+        (v, action, ev) -> {
+          if (ev != null && ev.getAction() != KeyEvent.ACTION_DOWN) return true;
+          if (mode == 1 && step3.getVisibility() == 0) {
+            focusAnswer();
+            return true;
+          }
+          if (mode == 0 && valid()) {
+            submit();
+            return true;
+          }
+          return false;
+        });
+    go = add(body, btn("", true, this::submit), 14);
+    watch(purpose, this::refresh);
+    watch(mins, this::refresh);
+    watch(answer, this::refresh);
+    refresh();
+  }
+
+  LinearLayout strip(LinearLayout p) {
+    HorizontalScrollView hsv = add(p, new HorizontalScrollView(c), 10);
+    hsv.setHorizontalScrollBarEnabled(false);
+    LinearLayout line = row();
+    hsv.addView(line, new FrameLayout.LayoutParams(-2, -2));
+    return line;
+  }
+
+  void chip(LinearLayout line, String s, Runnable action) {
+    TextView t = btn(s, false, action);
+    pad(t, 15, 9);
+    t.setMinHeight(dp(42));
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+    lp.leftMargin = dp(line.getChildCount() == 0 ? 0 : 8);
+    line.addView(t, lp);
+  }
+
+  void focusAnswer() {
+    answer.post(
+        () -> {
+          if (!attached || engine.gate != this || step3.getVisibility() != 0) return;
+          answer.requestFocus();
+          c.getSystemService(InputMethodManager.class)
+              .showSoftInput(answer, InputMethodManager.SHOW_IMPLICIT);
+        });
+  }
+
+  void nextQuestion() {
+    q = Options.question(math, random);
+    prompt.setText(
+        (math[4] > 1 ? (done + 1) + " / " + math[4] + "     " : "") + q.label + "  =  ?");
+  }
+
+  void submit() {
+    if (engine.gate != this) return;
+    if (!valid()) {
+      if (mode == 1) {
+        message.setText("答案不正确，请重试");
+        answer.selectAll();
+      }
+      return;
+    }
+    if (mode == 1 && done + 1 < math[4]) {
+      done++;
+      nextQuestion();
+      answer.setText("");
+      focusAnswer();
+      return;
+    }
+    engine.allow(this, purpose.getText().toString().trim(), val(mins), ext);
+  }
+
+  boolean valid() {
+    return !purpose.getText().toString().trim().isEmpty()
+        && val(mins) >= 1
+        && val(mins) <= 1440
+        && (mode == 0
+            || mode == 1 && val(answer) == q.answer
+            || mode == 2 && until > 0 && SystemClock.elapsedRealtime() >= until);
+  }
+
+  final Runnable clock = this::refresh;
+
+  void refresh() {
+    boolean one = !purpose.getText().toString().trim().isEmpty(),
+        two = one && val(mins) >= 1 && val(mins) <= 1440;
+    boolean reveal =
+        one && step2.getVisibility() != View.VISIBLE || two && go.getVisibility() != View.VISIBLE;
+    step2.setVisibility(one ? 0 : 8);
+    step3.setVisibility(two && mode != 0 ? 0 : 8);
+    go.setVisibility(two ? 0 : 8);
+    engine.h.removeCallbacks(clock);
+    if (!two) until = 0;
+    if (mode == 2 && two) {
+      long now = SystemClock.elapsedRealtime();
+      if (until == 0) until = now + 1000L * d.n("cool:" + id, 10);
+      long sec = (until - now + 999) / 1000;
+      message.setText(sec > 0 ? "深呼吸，等待 " + sec + " 秒" : "可以继续了");
+      if (sec > 0) engine.h.postDelayed(clock, Math.min(1000, until - now));
+    }
+    if (mode == 1) {
+      String s = answer.getText().toString();
+      message.setText(
+          val(answer) == q.answer ? "按回车继续" : ("" + q.answer).startsWith(s) ? "" : "再算一次");
+    }
+    go.setText(mode == 1 && done + 1 < math[4] ? "下一题" : ext ? "确认加时" : "开始计时");
+    go.setEnabled(valid());
+    go.setAlpha(valid() ? 1f : .48f);
+    if (reveal) sc.post(() -> sc.smoothScrollTo(0, sc.getChildAt(0).getHeight()));
+  }
+
+  void show() {
+    int type =
+        engine.a.useA()
+            ? WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY
+            : WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+    WindowManager.LayoutParams lp =
+        new WindowManager.LayoutParams(
+            -1,
+            -1,
+            type,
+            WindowManager.LayoutParams.FLAG_SECURE
+                | WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS,
+            PixelFormat.OPAQUE);
+    lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
+    lp.setTitle("TimeGuard · 使用确认");
+    long start = engine.received;
+    root.getViewTreeObserver()
+        .addOnPreDrawListener(
+            new ViewTreeObserver.OnPreDrawListener() {
+              public boolean onPreDraw() {
+                root.getViewTreeObserver().removeOnPreDrawListener(this);
+                if (!ext && start > 0 && engine.rev != engine.drawRev) {
+                  engine.drawRev = engine.rev;
+                  engine.sample(SystemClock.uptimeMillis() - start);
+                }
+                return true;
+              }
+            });
+    wm.addView(root, lp);
+    attached = true;
+  }
+
+  void remove() {
+    engine.h.removeCallbacks(clock);
+    if (attached)
+      try {
+        c.getSystemService(InputMethodManager.class)
+            .hideSoftInputFromWindow(root.getWindowToken(), 0);
+      } catch (RuntimeException ignored) {
+      } finally {
+        try {
+          wm.removeViewImmediate(root);
+        } catch (RuntimeException ignored) {
+        }
+        attached = false;
+      }
+  }
+}

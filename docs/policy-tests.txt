@@ -1,0 +1,5 @@
+11 + 11 ... 2628
+21 − 11 ... 2916
+2 × 12 ... 85
+24 ÷ 2 ... 74
+Policy OK: 16109 assertions, including 1000 simulated event sequences and 5703 questions.

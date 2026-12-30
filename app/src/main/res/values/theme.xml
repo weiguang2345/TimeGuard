@@ -1,0 +1,7 @@
+<resources>
+ <string name="explain">仅根据窗口切换事件识别应用，在你选定的应用上显示本地计时提醒。无需读取页面内容，所有记录保存在本机，可随时关闭。</string>
+ <style name="Theme" parent="android:style/Theme.Material.Light.NoActionBar">
+ <item name="android:fontFamily">sans</item><item name="android:colorAccent">#295EAA</item>
+ <item name="android:windowBackground">#FFFFFF</item><item name="android:windowLightStatusBar">true</item>
+ <item name="android:navigationBarColor">#FFFFFF</item><item name="android:statusBarColor">#FFFFFF</item>
+ </style></resources>
