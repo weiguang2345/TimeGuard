@@ -8,7 +8,7 @@ bt=$sdk/build-tools/35.0.0
 "$bt/zipalign" -c 4 "$apk"
 info=$("$bt/aapt" dump badging "$apk")
 echo "$info"
-grep -Fq "name='app.timeguard.android' versionCode='110' versionName='1.1.0'" <<<"$info"
+grep -Fq "name='app.timeguard.android' versionCode='200' versionName='2.0.0'" <<<"$info"
 grep -Fq "launchable-activity: name='app.timeguard.android.Main'" <<<"$info"
 if grep -Eq "android.permission.(INTERNET|ACCESS_NETWORK_STATE|QUERY_ALL_PACKAGES|PACKAGE_USAGE_STATS)" <<<"$info"; then
   echo 'Unexpected permission' >&2
@@ -17,7 +17,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$bt/dexdump" "$apk" > "$work/dex"
-for name in App Backup Boot Bridge Data Engine Gate Keep Main OptionDialogs Options Policy TaskSource Ui Watcher; do
+for name in App Backup Boot Bridge Data Engine Gate Journal Keep Main Records WindowRule Usage OptionDialogs Options Policy TaskSource Ui Watcher; do
   grep -Fq "'Lapp/timeguard/android/$name;'" "$work/dex"
 done
 grep -Fq "'Lrikka/shizuku/ShizukuProvider;'" "$work/dex"

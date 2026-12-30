@@ -47,7 +47,7 @@ final class Bridge implements ServiceConnection {
         new Shizuku.UserServiceArgs(new ComponentName(a, TaskSource.class))
             .daemon(false)
             .processNameSuffix("window")
-            .version(110)
+            .version(200)
             .tag("timeguard-window");
     Shizuku.addBinderReceivedListenerSticky(
         () ->
@@ -214,6 +214,7 @@ final class Bridge implements ServiceConnection {
                   }
                   if (!ready) {
                     ready = true;
+                    a.data.flag("shUsed", true);
                     failures = 0;
                     lastError = "";
                     a.ui.removeCallbacks(timeout);

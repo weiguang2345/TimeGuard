@@ -1,0 +1,25 @@
+Performing Streamed Install
+Success
+package:/data/app/app.timeguard.android-Cd2_hhFvCBzRjzmTiJffng==/base.apk
+Starting: Intent { cmp=app.timeguard.android/.Main }
+    userId=10065
+    versionCode=110 minSdk=26 targetSdk=35
+    versionName=1.1.0
+    firstInstallTime=2026-12-30 20:59:30
+    lastUpdateTime=2026-12-30 20:59:30
+2902
+Performing Streamed Install
+Success
+    userId=10065
+    versionCode=200 minSdk=26 targetSdk=35
+    versionName=2.0.0
+    firstInstallTime=2026-12-30 20:59:30
+    lastUpdateTime=2026-12-30 21:00:28
+Starting: Intent { cmp=app.timeguard.android/.Main }
+Status: ok
+Activity: app.timeguard.android/.Main
+ThisTime: 9203
+TotalTime: 9203
+WaitTime: 10569
+Complete
+2989

@@ -7,7 +7,7 @@ import android.view.*;
 import android.widget.*;
 import java.util.*;
 
-/** Per-app changes stay in a draft until Save is pressed. */
+/** Global defaults for every managed app. */
 final class OptionDialogs {
   final Main m;
   final Ui u;
@@ -53,7 +53,7 @@ final class OptionDialogs {
     String[] labels = {"意图标签", "加时理由", "快捷时长", "口算难度与题量"};
     for (int j = 0; j < names.length; j++) {
       String k = names[j];
-      if (k.equals("math") && !pkg.isEmpty() && m.ruleMode != 1) continue;
+      if (k.equals("math") && d.n("unlock", 1) != 1) continue;
       m.arrow(
           section,
           labels[j],

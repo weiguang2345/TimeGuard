@@ -19,10 +19,22 @@ public final class App extends Application {
   public void onCreate() {
     super.onCreate();
     data = new Data(this);
-    // Warm up once off the UI thread so the first gate does not build the math bank.
-    new Thread(() -> Gate.pool.size(), "question-bank").start();
     engine = new Engine(this);
     bridge = new Bridge(this);
+  }
+
+  private final java.util.concurrent.ExecutorService icons =
+      java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "icons"));
+
+  void loadIcon(String pkg, ImageView target) {
+    icons.execute(
+        () -> {
+          try {
+            android.graphics.drawable.Drawable icon = getPackageManager().getApplicationIcon(pkg);
+            ui.post(() -> target.setImageDrawable(icon));
+          } catch (Exception ignored) {
+          }
+        });
   }
 
   void changed() {
@@ -66,6 +78,11 @@ public final class App extends Application {
   }
 
   void update() {
+    engine.reset();
+    syncServices();
+  }
+
+  void syncServices() {
     if (wantsNotification()) {
       try {
         startForegroundService(new Intent(this, Keep.class));
@@ -73,7 +90,6 @@ public final class App extends Application {
         engine.error = "常驻服务启动受限，请打开TimeGuard";
       }
     } else stopService(new Intent(this, Keep.class));
-    engine.reset();
     bridge.sync();
     changed();
   }

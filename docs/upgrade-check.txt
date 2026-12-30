@@ -1,0 +1,6 @@
+11e26e6a39655cff2cc4eb8a9142c85aa124ed7398aa8106d6c8e4ad8e1a6023  ../TimeGuard110/build/local/TimeGuard.apk
+package: name='app.timeguard.android' versionCode='110' versionName='1.1.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+Signer #1 certificate SHA-256 digest: 8058d6acf55a6fcbb15085a6a6cd1f7c6896138109274d848c58937ebfe32168
+a16a422d7f79e6a45fec7697936955454470847239aaac5cfc899d1c70339bc2  ../TimeGuard200/build/local/TimeGuard.apk
+package: name='app.timeguard.android' versionCode='200' versionName='2.0.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+Signer #1 certificate SHA-256 digest: 8058d6acf55a6fcbb15085a6a6cd1f7c6896138109274d848c58937ebfe32168

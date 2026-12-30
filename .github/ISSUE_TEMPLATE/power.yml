@@ -1,0 +1,27 @@
+name: 耗电反馈
+description: 提供同机对照的结果和守护状态
+title: "[耗电] "
+body:
+  - type: markdown
+    attributes:
+      value: "可以先阅读 docs/POWER.md。请用汇总数据，勿上传系统报告、私密理由或完整备份。"
+  - type: input
+    id: environment
+    attributes:
+      label: 机型、系统、应用版本
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: 测试设置
+      description: "检测模式、是否启动 Shizuku、常驻通知、电池优化例外、屏幕状态、时长与轮次。"
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 观察结果
+      description: "分别写出整机掉电和应用归因读数，注明单位、对照组、漏拦次数；没有对照请注明。"
+    validations:
+      required: true

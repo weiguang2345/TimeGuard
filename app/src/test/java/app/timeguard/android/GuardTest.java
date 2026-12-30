@@ -33,10 +33,10 @@ public class GuardTest {
 
   @Test
   public void pages() {
-    main.selected = pkg;
+
     for (int theme : new int[] {1, 2}) {
       app.data.p.edit().putInt("theme", theme).apply();
-      for (int p = 0; p < 6; p++) {
+      for (int p : new int[] {0, 1, 2, 4}) {
         main.go(p);
         main.root.measure(
             View.MeasureSpec.makeMeasureSpec(1170, 1073741824),
@@ -75,101 +75,6 @@ public class GuardTest {
     assertNull(e.gate);
   }
 
-  @Test
-  public void grantAndExpire() {
-    attach();
-    emit(pkg);
-    Gate g = e.gate;
-    assertNotNull(e.error, g);
-    assertFalse(g.valid());
-    g.purpose.setText("学习");
-    g.mins.setText("1");
-    g.answer.setText("" + g.q.answer);
-    assertTrue(g.valid());
-    g.go.performClick();
-    assertNull(e.gate);
-    assertNotNull(e.run);
-    assertEquals(1, app.data.count(Data.day(), pkg));
-    org.robolectric.shadows.ShadowLooper.getShadowMainLooper().idleFor(Duration.ofSeconds(61));
-    assertNotNull(e.gate);
-    assertTrue(e.gate.ext);
-    assertEquals(60000L, app.data.used(Data.day(), pkg));
-  }
-
-  @Test
-  public void whitelistAndCaps() {
-    attach();
-    app.data.set("white", pkg, true);
-    emit(pkg);
-    assertNull(e.gate);
-    emit("launcher");
-    app.data.set("white", pkg, false);
-    app.data.p.edit().putInt("times:" + pkg, 1).apply();
-    app.data.enter(pkg);
-    emit(pkg);
-    assertNotNull(e.gate);
-    assertFalse(e.gate.block.isEmpty());
-  }
-
-  @Test
-  public void coolDownAndReentry() {
-    app.data.p.edit().putInt("unlock:" + pkg, 2).putInt("cool:" + pkg, 3).apply();
-    attach();
-    emit(pkg);
-    Gate first = e.gate;
-    first.purpose.setText("学习");
-    first.mins.setText("5");
-    assertFalse(first.valid());
-    advance(3100);
-    assertTrue(first.valid());
-    first.go.performClick();
-    advance(1200);
-    emit("launcher");
-    advance(25000);
-    emit(pkg);
-    assertNull(e.gate);
-    assertNotNull(e.run);
-    emit("launcher");
-    advance(31000);
-    emit(pkg);
-    assertNotNull(e.gate);
-    assertTrue(app.data.used(Data.day(), pkg) < 5000);
-  }
-
-  @Test
-  public void disableAndReenable() {
-    attach();
-    emit(pkg);
-    assertNotNull(e.gate);
-    app.data.flag("enabled", false);
-    app.update();
-    assertNull(e.gate);
-    emit(pkg);
-    assertNull(e.gate);
-    app.data.flag("enabled", true);
-    app.update();
-    emit(pkg);
-    assertNotNull(e.gate);
-    app.bridge.lost("disconnected");
-    assertNotNull(e.gate);
-  }
-
-  @Test
-  public void capDuringSession() {
-    app.data.p.edit().putInt("global", 1).putInt("unlock:" + pkg, 0).apply();
-    attach();
-    emit(pkg);
-    Gate first = e.gate;
-    first.purpose.setText("办事");
-    first.mins.setText("10");
-    first.go.performClick();
-    advance(61000);
-    assertEquals(60000L, app.data.used(Data.day(), "*"));
-    assertNotNull(e.gate);
-    assertFalse(e.gate.block.isEmpty());
-    assertNull(e.run);
-  }
-
   private void advance(long ms) {
     org.robolectric.shadows.ShadowLooper.getShadowMainLooper().idleFor(Duration.ofMillis(ms));
   }
@@ -194,7 +99,7 @@ public class GuardTest {
     g.answer.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER));
     g.answer.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER));
     assertNull(e.gate);
-    assertEquals(1, app.data.count(Data.day(), pkg));
+    assertEquals(1, rows().size());
   }
 
   @Test
@@ -208,7 +113,7 @@ public class GuardTest {
     g.answer.onEditorAction(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
     g.submit();
     assertNull(e.gate);
-    assertEquals(1, app.data.history().length());
+    assertEquals(1, rows().size());
   }
 
   private TextView text(View v, String key) {
@@ -230,109 +135,6 @@ public class GuardTest {
       v = v.getParent() instanceof View ? (View) v.getParent() : null;
     }
     return true;
-  }
-
-  @Test
-  public void inactiveCooldownNeverBlocksSave() {
-    main.selected = pkg;
-    main.go(5);
-    TextView label = text(main.body, "冷静期（秒）");
-    assertNotNull(label);
-    assertFalse(visible(label));
-    text(main.body, "冷静期").performClick();
-    assertTrue(visible(label));
-    ((EditText) ((ViewGroup) label.getParent()).getChildAt(1)).setText("");
-    text(main.body, "直接确认").performClick();
-    assertFalse(visible(label));
-    text(main.body, "保存并管理").performClick();
-    assertEquals(0, app.data.n("unlock:" + pkg, -1));
-    assertEquals(1, main.page);
-  }
-
-  @Test
-  public void preferencesRoundTrip() throws Exception {
-    Data d = app.data;
-    d.p
-        .edit()
-        .putString("tags", "读书\n出行")
-        .putString("tags:" + pkg, "阅读\n学习")
-        .putString("quick", "2,7,15")
-        .putInt("limit:" + pkg, 45)
-        .putString("math", "3,1,35,5,4")
-        .putString("history", "[{\"private\":true}]")
-        .putBoolean("enabled", false)
-        .apply();
-    String json = Options.dump(d).toString();
-    assertFalse(json.contains("history"));
-    assertFalse(json.contains("private"));
-    assertFalse(json.contains("enabled"));
-    d.p.edit().clear().apply();
-    Options.parse(json, java.util.Collections.singletonMap(pkg, "读书")).apply(d);
-    assertEquals("阅读\n学习", Options.get(d, "tags", pkg));
-    assertEquals("读书\n出行", Options.get(d, "tags", "other"));
-    assertEquals("2,7,15", Options.get(d, "quick", pkg));
-    assertEquals(45, d.n("limit:" + pkg, 0));
-    assertTrue(d.managed(pkg));
-    assertTrue(app.active());
-    try {
-      Options.parse(json.replace("45", "9000"), java.util.Collections.singletonMap(pkg, "读书"));
-      fail("invalid limit");
-    } catch (IllegalArgumentException expected) {
-    }
-    assertEquals(45, d.n("limit:" + pkg, 0));
-    try {
-      Options.parse(json, java.util.Collections.emptyMap());
-      fail("missing packages");
-    } catch (IllegalArgumentException expected) {
-    }
-  }
-
-  @Test
-  public void batchAndInlineLabels() {
-    java.util.Map<String, String> ids = new java.util.HashMap<>();
-    ids.put(pkg, "测试");
-    ids.put("org.example.other", "其他");
-    java.util.Map<String, Object> r = new java.util.HashMap<>();
-    r.put("limit", 50);
-    r.put("tags", "学习\n回家");
-    r.put("quick", "4,8,12");
-    main.saveRules(ids, r);
-    assertEquals(50, app.data.n("limit:org.example.other", 0));
-    assertTrue(app.data.managed(pkg));
-    attach();
-    emit(pkg);
-    Gate g = e.gate;
-    assertNotNull(text(g.root, "4 分钟"));
-    g.purpose.setText("专注");
-    text(g.root, "＋").performClick();
-    assertEquals("学习\n回家\n专注", Options.get(app.data, "tags", pkg));
-    assertEquals("学习\n回家", Options.get(app.data, "tags", "org.example.other"));
-    text(g.root, "学习").performClick();
-    assertEquals("学习", g.purpose.getText().toString());
-  }
-
-  @Test
-  public void statisticsAndQuickPause() {
-    e.sample(10);
-    e.sample(20);
-    e.sample(120);
-    assertEquals(3, e.samples);
-    assertEquals(150, e.totalDraw);
-    assertEquals(120, e.maxDraw);
-    e.clearStats();
-    assertEquals(0, e.samples);
-    assertEquals(0, e.maxDraw);
-    attach();
-    app.data.flag("keep", true);
-    Keep service = Robolectric.buildService(Keep.class).create().get();
-    service.onStartCommand(new android.content.Intent("pause"), 0, 1);
-    assertFalse(app.active());
-    emit(pkg);
-    assertNull(e.gate);
-    service.onStartCommand(new android.content.Intent("resume"), 0, 2);
-    assertTrue(app.active());
-    emit(pkg);
-    assertNotNull(e.gate);
   }
 
   @Test
@@ -363,42 +165,6 @@ public class GuardTest {
   }
 
   @Test
-  public void editorRetainsDraftWhenResumed() {
-    main.selected = pkg;
-    main.go(5);
-    TextView label = text(main.body, "时长上限（分钟）");
-    EditText field = (EditText) ((ViewGroup) label.getParent()).getChildAt(1);
-    field.setText("42");
-    main.onPause();
-    main.onResume();
-    text(main.body, "保存并管理").performClick();
-    assertEquals(42, app.data.n("limit:" + pkg, -1));
-  }
-
-  @Test
-  public void cooldownAfterDirectModeHasRealDeadline() {
-    main.selected = pkg;
-    main.go(5);
-    text(main.body, "直接确认").performClick();
-    assertNull(text(main.body, "口算难度与题量"));
-    text(main.body, "冷静期").performClick();
-    TextView label = text(main.body, "冷静期（秒）");
-    ((EditText) ((ViewGroup) label.getParent()).getChildAt(1)).setText("3");
-    text(main.body, "保存并管理").performClick();
-    attach();
-    emit(pkg);
-    Gate g = e.gate;
-    g.purpose.setText("查路线");
-    g.mins.setText("7");
-    advance(2500);
-    g.submit();
-    assertSame(g, e.gate);
-    advance(600);
-    g.submit();
-    assertNull(e.gate);
-  }
-
-  @Test
   public void switchBetweenTwoTargetsDropsStaleSubmit() {
     String second = "org.example.reader";
     app.data.set("apps", second, true);
@@ -414,7 +180,388 @@ public class GuardTest {
     assertNotSame(first, next);
     first.submit();
     assertSame(next, e.gate);
-    assertEquals(0, app.data.history().length());
+    assertEquals(0, rows().size());
     assertEquals(second, next.id);
+  }
+
+  java.util.List<Journal.Row> rows() {
+    try {
+      return app.data
+          .log
+          .worker
+          .submit(() -> app.data.log.read(0, Long.MAX_VALUE))
+          .get(10, java.util.concurrent.TimeUnit.SECONDS);
+    } catch (Exception ex) {
+      throw new AssertionError(ex);
+    }
+  }
+
+  @After
+  public void teardown() {
+    e.reset();
+    rows();
+    app.data.log.worker.shutdown();
+    app.data.log.close();
+  }
+
+  void begin(int min) {
+    app.data.p.edit().putInt("unlock", 0).apply();
+    attach();
+    emit(pkg);
+    enter(min);
+  }
+
+  void enter(int min) {
+    Gate g = e.gate;
+    assertNotNull(g);
+    g.purpose.setText("查路线");
+    g.mins.setText("" + min);
+    g.submit();
+    assertNull(e.gate);
+  }
+
+  @Test
+  public void exactDeadlineAcrossGrace() {
+    begin(5);
+    advance(120000);
+    emit("launcher");
+    advance(20000);
+    emit(pkg);
+    assertNull(e.gate);
+    assertEquals(160000, e.run.remaining(SystemClock.elapsedRealtime()));
+    assertEquals(120000, e.run.total);
+    advance(159999);
+    assertNull(e.gate);
+    advance(1);
+    assertTrue(e.gate.ext);
+    assertNull(e.run);
+    assertEquals(280000, rows().get(0).used(0, Long.MAX_VALUE));
+    assertEquals(2, rows().get(0).spans.length);
+  }
+
+  @Test
+  public void graceDoesNotResetAfterAnotherNonTarget() {
+    begin(5);
+    advance(12000);
+    emit("launcher");
+    advance(18000);
+    emit("browser");
+    advance(12000);
+    emit(pkg);
+    assertNotNull(e.gate);
+    assertFalse(e.gate.ext);
+    assertEquals(12000, rows().get(0).used(0, Long.MAX_VALUE));
+  }
+
+  @Test
+  public void expiresOffscreenWithoutOverlay() {
+    begin(1);
+    advance(52000);
+    emit("browser");
+    advance(10000);
+    assertNull(e.gate);
+    emit(pkg);
+    assertNotNull(e.gate);
+    assertFalse(e.gate.ext);
+    assertEquals(52000, rows().get(0).used(0, Long.MAX_VALUE));
+  }
+
+  @Test
+  public void systemDialogsDoNotRestartTimer() {
+    begin(1);
+    advance(10000);
+    emit("com.android.systemui");
+    emit(pkg);
+    advance(49999);
+    assertNull(e.gate);
+    advance(1);
+    assertTrue(e.gate.ext);
+  }
+
+  @Test
+  public void zeroGraceAndStaleRules() {
+    app.data
+        .p
+        .edit()
+        .putInt("grace", 0)
+        .putInt("global", 1)
+        .putInt("times:" + pkg, 1)
+        .putBoolean("pause:" + pkg, true)
+        .putInt("unlock:" + pkg, 2)
+        .apply();
+    begin(5);
+    advance(75000);
+    assertNull(e.gate);
+    emit("launcher");
+    emit(pkg);
+    assertNotNull(e.gate);
+    assertEquals(0, e.gate.mode);
+  }
+
+  @Test
+  public void unlimitedExtensionRetainsOriginal() {
+    begin(1);
+    advance(60000);
+    assertTrue(e.gate.ext);
+    for (int i = 0; i < 2; i++) {
+      assertEquals("查路线", e.expired.original);
+      e.gate.purpose.setText("等待回复");
+      e.gate.mins.setText("1");
+      e.gate.submit();
+      advance(60000);
+      assertTrue(e.gate.ext);
+    }
+    assertEquals(3, rows().size());
+  }
+
+  @Test
+  public void globalWindowSkipOnce() {
+    int m = java.time.LocalTime.now().toSecondOfDay() / 60;
+    app.data
+        .p
+        .edit()
+        .putString("windows", "127," + m + "," + (m + 3) % 1440)
+        .putInt("unlock", 0)
+        .apply();
+    attach();
+    emit(pkg);
+    Gate block = e.gate;
+    assertFalse(block.block.isEmpty());
+    e.skip(block);
+    assertNotSame(block, e.gate);
+    enter(3);
+    advance(1000);
+    emit("launcher");
+    advance(31000);
+    emit(pkg);
+    assertFalse(e.gate.block.isEmpty());
+    assertTrue(rows().get(0).skipped);
+  }
+
+  @Test
+  public void durationAndMidnight() {
+    assertEquals("1 分 59 秒", Data.duration(119000));
+    java.time.LocalDate day = java.time.LocalDate.now();
+    long midnight = Journal.midnight(day);
+    Usage run = new Usage(pkg, "学习", 5, false, "学习", false, 0, midnight - 30000);
+    run.checkpoint(300000);
+    Journal.Row r = new Journal.Row(run, app.data, 0);
+    Records.Stats first = new Records.Stats(day.minusDays(1), 1),
+        second = new Records.Stats(day, 1);
+    first.add(r);
+    second.add(r);
+    assertEquals(30000, first.total);
+    assertEquals(270000, second.total);
+    assertEquals(1, first.opened + second.opened);
+  }
+
+  @Test
+  public void inactiveCooldownIsHidden() {
+    main.go(2);
+    assertNull(text(main.body, "冷静期（秒）"));
+    assertNotNull(text(main.body, "口算难度与题量"));
+    text(main.body, "冷静期").performClick();
+    assertNull(text(main.body, "口算难度与题量"));
+    assertNotNull(text(main.body, "10 秒"));
+    text(main.body, "直接确认").performClick();
+    assertNull(text(main.body, "10 秒"));
+    assertEquals(0, app.data.n("unlock", -1));
+  }
+
+  @Test
+  public void actualCooldown() {
+    app.data.p.edit().putInt("unlock", 2).putInt("cool", 3).apply();
+    attach();
+    emit(pkg);
+    Gate g = e.gate;
+    g.purpose.setText("学习");
+    g.mins.setText("4");
+    advance(2999);
+    g.submit();
+    assertSame(g, e.gate);
+    advance(1);
+    g.submit();
+    assertNull(e.gate);
+  }
+
+  @Test
+  public void fullBackup() throws Exception {
+    begin(2);
+    advance(19000);
+    emit("launcher");
+    rows();
+    Data d = app.data;
+    d.p.edit().putString("tags", "学习").putString("windows", "1,100,200").apply();
+    String text = Options.dump(d).toString();
+    assertFalse(text.contains("notificationPause"));
+    Options.Import backup = Options.parse(text, java.util.Collections.singletonMap(pkg, "示例应用"));
+    d.log.replace(java.util.Collections.emptyList());
+    d.set("apps", pkg, false);
+    backup.apply(d);
+    assertTrue(d.managed(pkg));
+    assertEquals(19000, rows().get(0).used(0, Long.MAX_VALUE));
+    assertEquals(1, d.windows().size());
+    assertEquals("学习", Options.get(d, "tags", pkg));
+    try {
+      Options.parse(
+          text.replace("1,100,200", "1,100,100"), java.util.Collections.singletonMap(pkg, "示例应用"));
+      fail();
+    } catch (IllegalArgumentException expected) {
+    }
+    assertEquals(1, rows().size());
+  }
+
+  @Test
+  public void legacyMigration() throws Exception {
+    rows();
+    Data d = app.data;
+    long start = System.currentTimeMillis() - 119000;
+    org.json.JSONObject old =
+        new org.json.JSONObject()
+            .put("at", start)
+            .put("why", "看消息")
+            .put("pkg", pkg)
+            .put("min", 2)
+            .put("ext", false);
+    d.p
+        .edit()
+        .putString("history", new org.json.JSONArray().put(old).toString())
+        .putLong("use:" + start, 119000L)
+        .putBoolean("migrated2", false)
+        .apply();
+    d.log.migrate();
+    d.log.migrate();
+    assertEquals(1, rows().size());
+    assertTrue(rows().get(0).legacy);
+    assertEquals(119000, rows().get(0).used(0, Long.MAX_VALUE));
+  }
+
+  @Test
+  public void declineOnce() {
+    attach();
+    emit(pkg);
+    e.home();
+    e.home();
+    assertEquals(1, rows().size());
+    assertEquals(Journal.DECLINE, rows().get(0).kind);
+  }
+
+  @Test
+  public void fallbackAndPause() {
+    attach();
+    emit(pkg);
+    Gate g = e.gate;
+    app.bridge.lost("test");
+    assertSame(g, e.gate);
+    app.data.flag("keep", true);
+    Keep k = Robolectric.buildService(Keep.class).create().get();
+    k.onStartCommand(new android.content.Intent("pause"), 0, 1);
+    assertNull(e.gate);
+    k.onStartCommand(new android.content.Intent("resume"), 0, 2);
+    emit(pkg);
+    assertNotNull(e.gate);
+  }
+
+  @Test
+  public void sessionReturnsFromTimeGuardWithoutStaleForeground() {
+    begin(1);
+    advance(10000);
+    e.ownWindow();
+    advance(4000);
+    emit(pkg);
+    assertNull(e.gate);
+    advance(46000);
+    assertTrue(e.gate.ext);
+    assertEquals(56000, e.expired.total);
+  }
+
+  @Test
+  public void multipleBackgroundIntervalsAreNotCharged() {
+    begin(3);
+    advance(21000);
+    emit("home");
+    advance(13000);
+    emit(pkg);
+    advance(20000);
+    emit("browser");
+    advance(18000);
+    emit(pkg);
+    advance(108000);
+    assertTrue(e.gate.ext);
+    assertEquals(149000, e.expired.total);
+    assertEquals(3, rows().get(0).spans.length);
+  }
+
+  @Test
+  public void notificationFollowsForeground() {
+    app.data.flag("keep", true);
+    Keep service = Robolectric.buildService(Keep.class).create().get();
+    begin(2);
+    assertEquals(e.run.uid, e.lastNotification);
+    advance(5000);
+    emit("browser");
+    assertTrue(e.lastNotification.isEmpty());
+    advance(2000);
+    emit(pkg);
+    assertEquals(e.run.uid, e.lastNotification);
+    service.onDestroy();
+  }
+
+  @Test
+  public void inlineAndRepeatLabels() {
+    begin(2);
+    advance(2000);
+    emit("home");
+    advance(31000);
+    emit(pkg);
+    Gate g = e.gate;
+    rows();
+    advance(1);
+    g.purpose.setText("查路线");
+    assertEquals(View.VISIBLE, g.repeat.getVisibility());
+    g.purpose.setText("测试用途");
+    text(g.root, "＋").performClick();
+    assertTrue(Options.tags(Options.get(app.data, "tags", "another")).contains("测试用途"));
+  }
+
+  @Test
+  public void scheduleAppliesDuringUse() {
+    begin(5);
+    advance(15000);
+    int n = java.time.LocalTime.now().toSecondOfDay() / 60;
+    app.data.p.edit().putString("windows", "127," + n + "," + (n + 15) % 1440).apply();
+    e.evaluate();
+    assertNull(e.run);
+    assertFalse(e.gate.block.isEmpty());
+    e.skip(e.gate);
+    enter(2);
+    assertTrue(e.run.skipped);
+    assertEquals(2, rows().size());
+  }
+
+  @Test
+  public void v1ConfigurationIgnoresRemovedCaps() throws Exception {
+    org.json.JSONObject root =
+        new org.json.JSONObject()
+            .put("format", "TimeGuard")
+            .put("version", 1)
+            .put("defaults", new org.json.JSONObject().put("global", 3).put("quick", "1,2,3"))
+            .put(
+                "apps",
+                new org.json.JSONArray()
+                    .put(
+                        new org.json.JSONObject()
+                            .put("package", pkg)
+                            .put("white", false)
+                            .put("limit", 1)));
+    begin(5);
+    advance(8000);
+    emit("browser");
+    rows();
+    Data d = app.data;
+    Options.parse(root.toString(), java.util.Collections.singletonMap(pkg, "示例应用")).apply(d);
+    assertEquals(1, rows().size());
+    assertEquals("1,2,3", Options.get(d, "quick", pkg));
+    assertFalse(d.p.contains("global"));
   }
 }

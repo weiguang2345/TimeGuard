@@ -17,7 +17,7 @@ final class Gate extends Ui {
   final LinearLayout root;
   final ScrollView sc;
   final int mode;
-  static final List<List<Policy.Question>> pool = Policy.pool();
+
   final Random random = new Random();
   EditText purpose, mins, answer;
   LinearLayout step2, step3;
@@ -28,6 +28,15 @@ final class Gate extends Ui {
   TextView prompt;
   long until;
   boolean attached;
+  TextView repeat;
+  Map<String, Integer> counts = Collections.emptyMap();
+
+  void updateCount() {
+    if (repeat == null) return;
+    int n = counts.getOrDefault(purpose.getText().toString().trim(), 0);
+    repeat.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
+    if (n > 0) repeat.setText("今天已用这个理由打开 " + n + " 次");
+  }
 
   Gate(Engine e, String id, String reason, boolean ext) {
     super(e.a.useA() ? e.a.watcher : e.a, e.d);
@@ -36,7 +45,7 @@ final class Gate extends Ui {
     block = reason;
     this.ext = ext;
     wm = c.getSystemService(WindowManager.class);
-    mode = d.n("unlock:" + id, 1);
+    mode = d.n("unlock", 1);
     root = col();
     root.setBackgroundColor(bg);
     root.setFitsSystemWindows(true);
@@ -45,14 +54,35 @@ final class Gate extends Ui {
     sc = scroll(body);
     root.addView(sc, new LinearLayout.LayoutParams(-1, 0, 1));
     LinearLayout top = add(body, row(), 0);
-    icon(top, id, 40);
+    // The system may load a large drawable from another APK. Draw the guard first.
+    ImageView icon = new ImageView(c);
+    LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(dp(40), dp(40));
+    iconLp.rightMargin = dp(12);
+    top.addView(icon, iconLp);
+    icon.setImageResource(R.mipmap.mark);
+    e.a.loadIcon(id, icon);
     LinearLayout info = flex(top, col(), 0);
     add(info, tag("TimeGuard"), 0);
     add(info, title(d.label(id)), 3);
     add(body, text(!block.isEmpty() ? "先休息一下" : ext ? "时间到了" : "这次想做什么？", 24, ink, true), 26);
-    if (!block.isEmpty()) add(body, sub(block), 10);
+    if (!block.isEmpty()) {
+      add(body, sub(block), 10);
+      add(body, btn("本次跳过", false, () -> e.skip(this)), 24);
+    } else if (ext && e.expired != null) {
+      add(body, title("「" + e.expired.original + "」"), 14);
+      add(
+          body,
+          sub("本段计划 " + e.expired.minutes + " 分钟    实际 " + Data.duration(e.expired.total)),
+          9);
+    }
     if (block.isEmpty()) build(body);
-    TextView home = btn("返回桌面", false, e::home);
+    TextView home =
+        btn(
+            ext ? "结束使用" : "我不用了",
+            false,
+            () -> {
+              if (e.gate == this) e.home();
+            });
     LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
     hp.setMargins(dp(20), dp(6), dp(20), dp(16));
     root.addView(home, hp);
@@ -106,10 +136,10 @@ final class Gate extends Ui {
                 return;
               }
               tags.add(value);
-              String target = d.p.contains(key + ":" + id) ? key + ":" + id : key;
+              String target = key;
               d.p.edit().putString(target, String.join("\n", tags)).apply();
               display.run();
-              engine.a.toast(target.equals(key) ? "已添加到全局标签" : "已添加到应用标签");
+              engine.a.toast("已添加到全局标签");
               chips.post(
                   () -> ((HorizontalScrollView) chips.getParent()).fullScroll(View.FOCUS_RIGHT));
             });
@@ -117,6 +147,18 @@ final class Gate extends Ui {
     LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(dp(46), -2);
     plusParams.leftMargin = dp(8);
     input.addView(plus, plusParams);
+    if (!ext) {
+      repeat = add(first, sub(""), 8);
+      repeat.setVisibility(View.GONE);
+      d.log.repeat(
+          id,
+          values -> {
+            if (engine.gate == this) {
+              counts = values;
+              updateCount();
+            }
+          });
+    }
     step2 = add(body, panel(), 12);
     add(step2, tag("使用时长"), 0);
     LinearLayout times = strip(step2);
@@ -239,6 +281,7 @@ final class Gate extends Ui {
   final Runnable clock = this::refresh;
 
   void refresh() {
+    updateCount();
     boolean one = !purpose.getText().toString().trim().isEmpty(),
         two = one && val(mins) >= 1 && val(mins) <= 1440;
     boolean reveal =
@@ -250,7 +293,7 @@ final class Gate extends Ui {
     if (!two) until = 0;
     if (mode == 2 && two) {
       long now = SystemClock.elapsedRealtime();
-      if (until == 0) until = now + 1000L * d.n("cool:" + id, 10);
+      if (until == 0) until = now + 1000L * d.n("cool", 10);
       long sec = (until - now + 999) / 1000;
       message.setText(sec > 0 ? "深呼吸，等待 " + sec + " 秒" : "可以继续了");
       if (sec > 0) engine.h.postDelayed(clock, Math.min(1000, until - now));
@@ -260,7 +303,7 @@ final class Gate extends Ui {
       message.setText(
           val(answer) == q.answer ? "按回车继续" : ("" + q.answer).startsWith(s) ? "" : "再算一次");
     }
-    go.setText(mode == 1 && done + 1 < math[4] ? "下一题" : ext ? "确认加时" : "开始计时");
+    go.setText(mode == 1 && done + 1 < math[4] ? "下一题" : ext ? "申请加时" : "开始计时");
     go.setEnabled(valid());
     go.setAlpha(valid() ? 1f : .48f);
     if (reveal) sc.post(() -> sc.smoothScrollTo(0, sc.getChildAt(0).getHeight()));
@@ -281,19 +324,6 @@ final class Gate extends Ui {
             PixelFormat.OPAQUE);
     lp.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
     lp.setTitle("TimeGuard · 使用确认");
-    long start = engine.received;
-    root.getViewTreeObserver()
-        .addOnPreDrawListener(
-            new ViewTreeObserver.OnPreDrawListener() {
-              public boolean onPreDraw() {
-                root.getViewTreeObserver().removeOnPreDrawListener(this);
-                if (!ext && start > 0 && engine.rev != engine.drawRev) {
-                  engine.drawRev = engine.rev;
-                  engine.sample(SystemClock.uptimeMillis() - start);
-                }
-                return true;
-              }
-            });
     wm.addView(root, lp);
     attached = true;
   }
