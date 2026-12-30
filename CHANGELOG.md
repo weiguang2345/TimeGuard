@@ -6,7 +6,7 @@
 - CI 触发改为主分支、版本标签、面向主分支的 PR 与手动触发，避免同一次提交重复运行；增加 Gradle 依赖缓存与 Robolectric SDK jar 预取/缓存。
 - Android 框架测试对临时网络失败重试一次，任一次测试失败仍会使任务失败；任务失败时上传测试报告附件（保留 7 天）。
 - 增加版本号、包名、SDK 版本一致性脚本；APK 校验扩展拒绝的权限清单（含各类网络权限）。
-- 新增 CodeQL 与 Dependency Review 工作流；Dependabot 对次要/补丁更新分组，暂缓 Gradle/AGP 大版本。
+- 新增 CodeQL 与 Dependency Review 工作流；Dependabot 对次要/补丁更新分组，暂缓 Gradle/AGP 工具链升级；测试依赖 Robolectric 更新至 4.18.1（AGP 8.9.2 与 Gradle Wrapper 8.11.1 保持不变）。
 - README 重排下载入口、徽章与四张界面截图；新增独立隐私政策、安全政策、功能建议模板与 GPL-3.0 项目许可证。第三方许可声明保持不变。
 
 ## v2.0.0

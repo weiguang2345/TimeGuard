@@ -29,7 +29,15 @@ updates:
           - "minor"
           - "patch"
     ignore:
-      # AGP and Gradle major upgrades need a coordinated JDK/SDK/test pass; handle them by hand.
+      # Major upgrades need a coordinated JDK/SDK/test pass; handle them by hand.
       - dependency-name: "*"
         update-types:
           - "version-update:semver-major"
+      # AGP and Gradle Wrapper toolchain upgrades affect Android Studio sync and developer builds;
+      # keep the v2.0.0 toolchain stable and evaluate these manually in a dedicated branch.
+      - dependency-name: "com.android.application"
+        update-types:
+          - "version-update:semver-minor"
+      - dependency-name: "gradle-wrapper"
+        update-types:
+          - "version-update:semver-minor"
