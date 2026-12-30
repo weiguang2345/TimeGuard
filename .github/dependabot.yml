@@ -5,8 +5,31 @@ updates:
     schedule:
       interval: "monthly"
     open-pull-requests-limit: 2
+    commit-message:
+      prefix: "ci"
+    groups:
+      actions-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
   - package-ecosystem: "gradle"
     directory: "/"
     schedule:
       interval: "monthly"
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 2
+    commit-message:
+      prefix: "build"
+    groups:
+      gradle-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # AGP and Gradle major upgrades need a coordinated JDK/SDK/test pass; handle them by hand.
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
