@@ -35,12 +35,18 @@ public final class Keep extends Service {
   }
 
   void show() {
-    startForeground(
-        8,
+    Usage active = app.engine.run;
+    boolean counting =
+        active != null
+            && active.away < 0
+            && app.active()
+            && active.remaining(SystemClock.elapsedRealtime()) > 0;
+    Notification.Builder builder =
         new Notification.Builder(this, "guard")
             .setSmallIcon(R.drawable.status)
-            .setContentTitle("TimeGuard · " + app.state())
-            .setContentText(app.paused() ? "守护已暂停，点按恢复或打开设置" : "点按查看应用和规则")
+            .setContentTitle("TimeGuard · " + (counting ? "剩余时间" : app.state()))
+            .setContentText(
+                app.paused() ? "守护已暂停，点按恢复或打开设置" : counting ? "计时中 · 点按查看记录" : "点按查看应用和规则")
             .addAction(
                 new Notification.Action.Builder(
                         android.graphics.drawable.Icon.createWithResource(this, R.drawable.status),
@@ -49,8 +55,14 @@ public final class Keep extends Service {
                     .build())
             .setContentIntent(open(this))
             .setOngoing(true)
-            .setOnlyAlertOnce(true)
-            .build());
+            .setOnlyAlertOnce(true);
+    if (counting)
+      builder
+          .setWhen(System.currentTimeMillis() + active.remaining(SystemClock.elapsedRealtime()))
+          .setUsesChronometer(true)
+          .setChronometerCountDown(true);
+    startForeground(8, builder.build());
+    app.engine.lastNotification = counting ? active.uid : "";
   }
 
   @Override

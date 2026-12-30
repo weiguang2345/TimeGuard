@@ -1,0 +1,242 @@
+package app.timeguard.android;
+
+import android.content.*;
+import android.database.*;
+import android.database.sqlite.*;
+import android.os.*;
+import java.time.*;
+import java.util.*;
+import java.util.concurrent.*;
+import org.json.*;
+
+/** Serialized journal. Database work is kept off the window-event path. */
+final class Journal extends SQLiteOpenHelper {
+  static final int OPEN = 0, EXTEND = 1, DECLINE = 2;
+
+  static final class Row {
+    String id, pkg, name, why;
+    long at;
+    int min, kind;
+    boolean skipped, legacy, casual;
+    long[][] spans;
+
+    Row(Usage u, Data data, int type) {
+      id = u.uid;
+      pkg = u.pkg;
+      name = data.label(pkg);
+      why = u.why;
+      at = u.wall;
+      kind = type;
+      casual = type == OPEN && u.why.equals(Options.get(data, "casual", ""));
+      min = type == DECLINE ? 0 : u.minutes;
+      skipped = u.skipped;
+      spans = new long[u.pieces.size()][];
+      for (int i = 0; i < spans.length; i++) spans[i] = u.pieces.get(i).clone();
+    }
+
+    Row(JSONObject o) throws JSONException {
+      id = o.getString("id");
+      pkg = o.getString("pkg");
+      name = o.optString("name", pkg);
+      why = o.getString("why");
+      at = o.getLong("at");
+      min = o.getInt("min");
+      kind = o.getInt("kind");
+      skipped = o.optBoolean("skip");
+      legacy = o.optBoolean("legacy");
+      casual = o.optBoolean("casual");
+      if (id.isEmpty()
+          || id.length() > 100
+          || pkg.isEmpty()
+          || pkg.length() > 400
+          || name.length() > 1024
+          || why.length() > 500
+          || kind < 0
+          || kind > 2
+          || min < 0
+          || min > 1440
+          || at < 1
+          || at > 32503680000000L) throw new JSONException("bad row");
+      JSONArray a = o.getJSONArray("spans");
+      spans = new long[a.length()][2];
+      long total = 0;
+      for (int i = 0; i < a.length(); i++) {
+        JSONArray span = a.getJSONArray(i);
+        long s = span.getLong(0), e = span.getLong(1);
+        if (s < 1 || e < s || e > 32503680000000L || (total += e - s) > min * 60000L)
+          throw new JSONException("bad span");
+        spans[i][0] = s;
+        spans[i][1] = e;
+      }
+      if (kind == DECLINE && (min != 0 || total != 0)) throw new JSONException("bad decline");
+    }
+
+    JSONObject json() throws JSONException {
+      JSONArray a = new JSONArray();
+      for (long[] p : spans) a.put(new JSONArray().put(p[0]).put(p[1]));
+      return new JSONObject()
+          .put("id", id)
+          .put("pkg", pkg)
+          .put("name", name)
+          .put("why", why)
+          .put("at", at)
+          .put("min", min)
+          .put("kind", kind)
+          .put("skip", skipped)
+          .put("legacy", legacy)
+          .put("casual", casual)
+          .put("spans", a);
+    }
+
+    long finish() {
+      return spans.length == 0 ? at : spans[spans.length - 1][1];
+    }
+
+    long first() {
+      long l = at;
+      for (long[] p : spans) l = Math.min(l, p[0]);
+      return l;
+    }
+
+    long last() {
+      long r = at;
+      for (long[] p : spans) r = Math.max(r, p[1]);
+      return r;
+    }
+
+    long used(long from, long to) {
+      long t = 0;
+      for (long[] p : spans) t += Usage.overlap(p[0], p[1], from, to);
+      return t;
+    }
+  }
+
+  final ExecutorService worker =
+      Executors.newSingleThreadExecutor(r -> new Thread(r, "usage-store"));
+  final Data data;
+  final Handler ui = new Handler(Looper.getMainLooper());
+
+  Journal(Data d) {
+    super(d.c, "usage.db", null, 1);
+    data = d;
+    run(this::migrate);
+  }
+
+  public void onCreate(SQLiteDatabase db) {
+    db.execSQL(
+        "CREATE TABLE entries (uid TEXT PRIMARY KEY, start INTEGER, finish INTEGER, payload TEXT"
+            + " NOT NULL)");
+    db.execSQL("CREATE INDEX by_start ON entries(start)");
+    db.execSQL("CREATE INDEX by_finish ON entries(finish)");
+  }
+
+  public void onUpgrade(SQLiteDatabase db, int from, int to) {
+    throw new IllegalStateException();
+  }
+
+  void run(Runnable job) {
+    worker.execute(
+        () -> {
+          try {
+            job.run();
+          } catch (RuntimeException ex) {
+            ui.post(() -> android.widget.Toast.makeText(data.c, "记录读写失败，请检查存储空间", 0).show());
+          }
+        });
+  }
+
+  void migrate() {
+    if (data.b("migrated2", false)) return;
+    SQLiteDatabase db = getWritableDatabase();
+    JSONArray history = data.history();
+    db.beginTransaction();
+    try {
+      for (int i = 0; i < history.length(); i++) {
+        JSONObject o = history.optJSONObject(i);
+        if (o == null) continue;
+        try {
+          long at = o.getLong("at");
+          String pkg = o.getString("pkg");
+          long length =
+              Math.max(0, Math.min(data.p.getLong("use:" + at, 0), o.getInt("min") * 60000L));
+          o.put("id", "v1-" + at + "-" + i)
+              .put("name", data.label(pkg))
+              .put("kind", o.optBoolean("ext") ? EXTEND : OPEN)
+              .put("legacy", true)
+              .put("spans", new JSONArray().put(new JSONArray().put(at).put(at + length)));
+          write(db, new Row(o));
+        } catch (JSONException ex) {
+          throw new IllegalArgumentException(ex);
+        }
+      }
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
+    SharedPreferences.Editor ed = data.p.edit().putBoolean("migrated2", true).remove("history");
+    for (String k : data.p.getAll().keySet()) if (k.startsWith("use:")) ed.remove(k);
+    ed.apply();
+  }
+
+  static void write(SQLiteDatabase db, Row row) {
+    ContentValues v = new ContentValues();
+    v.put("uid", row.id);
+    v.put("start", row.first());
+    v.put("finish", row.last());
+    try {
+      v.put("payload", row.json().toString());
+    } catch (JSONException ex) {
+      throw new IllegalArgumentException(ex);
+    }
+    if (db.insertWithOnConflict("entries", null, v, SQLiteDatabase.CONFLICT_REPLACE) == -1)
+      throw new IllegalStateException();
+  }
+
+  void save(Usage u, int type) {
+    Row row = new Row(u, data, type);
+    run(() -> write(getWritableDatabase(), row));
+  }
+
+  List<Row> read(long low, long high) {
+    List<Row> out = new ArrayList<>();
+    try (Cursor cursor =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT payload FROM entries WHERE start < ? AND finish >= ? ORDER BY start DESC",
+                new String[] {"" + high, "" + low})) {
+      while (cursor.moveToNext()) out.add(new Row(new JSONObject(cursor.getString(0))));
+    } catch (JSONException e) {
+      throw new IllegalStateException(e);
+    }
+    return out;
+  }
+
+  void replace(List<Row> list) {
+    SQLiteDatabase db = getWritableDatabase();
+    db.beginTransaction();
+    try {
+      db.delete("entries", null, null);
+      for (Row row : list) write(db, row);
+      db.setTransactionSuccessful();
+    } finally {
+      db.endTransaction();
+    }
+  }
+
+  static long midnight(LocalDate day) {
+    return day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
+  }
+
+  void repeat(String pkg, java.util.function.Consumer<Map<String, Integer>> callback) {
+    run(
+        () -> {
+          LocalDate now = LocalDate.now();
+          long from = midnight(now), end = midnight(now.plusDays(1));
+          Map<String, Integer> counts = new HashMap<>();
+          for (Row r : read(from, end))
+            if (r.at >= from && r.pkg.equals(pkg) && r.kind == OPEN)
+              counts.put(r.why, counts.getOrDefault(r.why, 0) + 1);
+          ui.post(() -> callback.accept(counts));
+        });
+  }
+}

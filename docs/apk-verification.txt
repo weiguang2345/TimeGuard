@@ -15,7 +15,7 @@ Signer #1 key size (bits): 3072
 Signer #1 public key SHA-256 digest: 32725f1116c278fa16b2646cab92f81fb57bd0e301b60e920e0f9273c42dcd3c
 Signer #1 public key SHA-1 digest: eea221ac283f8111ab37932cf7fec04eed8a87af
 Signer #1 public key MD5 digest: b500a6ef036f55cf7a2841ae485c9138
-package: name='app.timeguard.android' versionCode='110' versionName='1.1.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
+package: name='app.timeguard.android' versionCode='200' versionName='2.0.0' platformBuildVersionName='15' platformBuildVersionCode='35' compileSdkVersion='35' compileSdkVersionCodename='15'
 sdkVersion:'26'
 targetSdkVersion:'35'
 uses-permission: name='moe.shizuku.manager.permission.API_V23'
@@ -41,4 +41,4 @@ supports-any-density: 'true'
 locales: '--_--'
 densities: '160' '65534'
 Verification OK: archive alignment, version, launcher, permissions, application classes and provider.
-11e26e6a39655cff2cc4eb8a9142c85aa124ed7398aa8106d6c8e4ad8e1a6023  /mnt/data/TimeGuard-v1.1.0.apk
+a16a422d7f79e6a45fec7697936955454470847239aaac5cfc899d1c70339bc2  TimeGuard-v2.0.0.apk

@@ -13,7 +13,7 @@ final class Engine {
   final Data d;
   final Handler h;
   final Policy.Order order = new Policy.Order();
-  final HashMap<String, Run> sessions = new HashMap<>();
+
   final PowerManager power;
   final KeyguardManager keys;
   final Set<String> temporary =
@@ -27,15 +27,21 @@ final class Engine {
               "com.vivo.permissionmanager",
               "com.android.providers.media.module",
               "com.google.android.providers.media.module"));
-  String ime, foreground = "", pending = "", error = "", lastScreen = "", day = Data.day();
-  long since, received, draw = -1, events, shows, rev, stale;
-  boolean sleeping;
+  String ime, foreground = "", pending = "", error = "", lastScreen = "";
+  boolean sleeping, skipped, declined;
+  int attempts;
+  Usage run, expired;
   Gate gate;
-  Run run;
+  long previous;
+  String lastNotification = "";
 
-  static class Run {
-    long left, away = -1, key, warn;
-    boolean warned;
+  void updateNotification() {
+    if (a.keep == null) return;
+    String running = run != null && run.away < 0 ? run.uid : "";
+    if (!lastNotification.equals(running)) {
+      lastNotification = running;
+      a.keep.show();
+    }
   }
 
   final Runnable tick = this::evaluate;
@@ -80,7 +86,7 @@ final class Engine {
             if (Intent.ACTION_SCREEN_OFF.equals(action)) {
               sleeping = true;
               lastScreen = foreground;
-              reset();
+              clearFocus();
             } else if (Intent.ACTION_USER_PRESENT.equals(action)
                 || Intent.ACTION_SCREEN_ON.equals(action)) {
               if (!keys.isKeyguardLocked()) {
@@ -104,20 +110,24 @@ final class Engine {
         || pkg.isEmpty()
         || temporary.contains(pkg)
         || pkg.equals(ime)) return;
+    if (!d.managed(pkg)
+        && !d.managed(foreground)
+        && gate == null
+        && run == null
+        && order.pkg.equals(pkg)) return;
     if (!power.isInteractive() || keys.isKeyguardLocked()) return;
     sleeping = false;
     long now = SystemClock.uptimeMillis();
     if (time <= 0 || time > now) time = now;
-    if (time < order.last) {
-      stale++;
-      return;
-    }
-    events++;
+    if (time < order.last) return;
     if (pkg.equals(a.getPackageName()) && gate != null && !fromShizuku) return;
     if (pkg.equals(foreground)) {
       h.removeCallbacks(exit);
       pending = "";
       order.accept(pkg, time, false);
+      if (d.managed(pkg)
+          && ((run == null && gate == null)
+              || (run != null && run.remaining(SystemClock.elapsedRealtime()) == 0))) evaluate();
       return;
     }
     if (!order.accept(pkg, time, false)) return;
@@ -130,52 +140,73 @@ final class Engine {
       if (!fromShizuku) a.bridge.query();
       return;
     }
-    received = now;
-    move(pkg);
+    move(pkg, Math.max(0, SystemClock.elapsedRealtime() - (now - time)));
   }
 
-  void checkpoint() {
-    if (run == null) return;
-    long now = SystemClock.elapsedRealtime();
-    long ms = Math.max(0, Math.min(run.left, now - since));
-    d.charge(day, foreground, ms, run.key);
-    run.left -= ms;
-    since = now;
+  void save() {
+    if (run != null) d.log.save(run, run.extension ? Journal.EXTEND : Journal.OPEN);
   }
 
   void move(String id) {
-    checkpoint();
-    if (run != null) run.away = SystemClock.elapsedRealtime();
-    run = null;
-    h.removeCallbacks(tick);
-    hide();
-    foreground = id;
-    rev++;
-    if (!d.managed(id)) return;
-    String nowDay = Data.day();
-    if (!day.equals(nowDay)) {
-      sessions.clear();
-      day = nowDay;
+    move(id, SystemClock.elapsedRealtime());
+  }
+
+  void move(String id, long reported) {
+    long now = SystemClock.elapsedRealtime();
+    long stamp = Math.min(now, Math.max(previous, reported));
+    previous = stamp;
+    boolean target = d.managed(id);
+    if (run != null && run.away < 0) {
+      stamp = Math.max(stamp, run.since);
+      run.leave(stamp);
+      save();
     }
-    Run old = sessions.get(id);
-    if (old != null
-        && Policy.resume(
-            old.left,
-            SystemClock.elapsedRealtime() - old.away,
-            d.b("pause:" + id, false) ? 86400 : d.n("grace:" + id, 30))) {
-      run = old;
-      since = SystemClock.elapsedRealtime();
-    } else if (old != null && old.left > 0) sessions.remove(id);
+    h.removeCallbacks(tick);
+    foreground = id;
+    skipped = false;
+    declined = false;
+    expired = null;
+    attempts = 0;
+    if (!target) {
+      hide();
+      updateNotification();
+      return;
+    }
+    if (run != null) {
+      if (run.pkg.equals(id) && run.returnable(stamp, d.n("grace", 30))) {
+        run.enter(stamp);
+        skipped = run.skipped;
+      } else run = null;
+    }
     evaluate();
   }
 
-  void reset() {
+  void ownWindow() {
+    h.removeCallbacks(exit);
+    pending = "";
+    String id = a.getPackageName();
+    order.accept(id, SystemClock.uptimeMillis(), false);
+    if (!id.equals(foreground)) move(id);
+  }
+
+  void clearFocus() {
     h.removeCallbacks(exit);
     h.removeCallbacks(focus);
     pending = "";
     move("");
     order.pkg = "";
     order.last = SystemClock.uptimeMillis() - 1;
+  }
+
+  void reset() {
+    clearFocus();
+    lastScreen = "";
+    run = null;
+  }
+
+  void invalidate(String id) {
+    if (run != null && run.pkg.equals(id)) run = null;
+    if (id.equals(foreground)) evaluate();
   }
 
   void rehost() {
@@ -191,20 +222,9 @@ final class Engine {
   }
 
   void hide() {
-    if (gate != null) {
-      Gate old = gate;
-      gate = null;
-      old.remove();
-    }
-  }
-
-  String reason() {
-    String id = foreground;
-    if (d.blocked(id)) return "当前为禁用时段，" + Data.clock(d.n("to:" + id, 0)) + " 后可用";
-    if (d.budget(id) <= 0) return "今天的使用额度已用完";
-    int max = d.n("times:" + id, 0);
-    if (max > 0 && d.count(Data.day(), id) >= max && run == null) return "今天的打开次数已用完";
-    return "";
+    Gate old = gate;
+    gate = null;
+    if (old != null) old.remove();
   }
 
   void evaluate() {
@@ -213,112 +233,120 @@ final class Engine {
       hide();
       return;
     }
-    checkpoint();
-    String today = Data.day();
-    if (!today.equals(day)) {
-      day = today;
-      sessions.clear();
-      run = null;
-      hide();
-    }
-    String why = reason();
-    long wait = Long.MAX_VALUE;
-    if (run != null && why.isEmpty() && run.left > 0) {
-      hide();
-      if (!run.warned && run.warn > 0 && run.left <= run.warn) {
-        run.warned = true;
-        a.toast("TimeGuard · " + d.label(foreground) + " 还剩 " + Data.duration(run.left + 999));
-      }
-      wait = Math.min(60000, Math.min(run.left, d.budget(foreground)));
-      if (!run.warned && run.warn > 0) wait = Math.min(wait, run.left - run.warn);
-    } else {
-      boolean ext = sessions.containsKey(foreground) && sessions.get(foreground).left <= 0;
-      if (run != null) {
+    long now = SystemClock.elapsedRealtime();
+    java.time.ZonedDateTime local = java.time.ZonedDateTime.now();
+    List<WindowRule> rules = d.windows();
+    boolean blocked = WindowRule.active(rules, local) && !skipped;
+    long wait = WindowRule.next(rules, local);
+    if (run != null) {
+      run.checkpoint(now);
+      save();
+      if (run.remaining(now) == 0) {
+        expired = run;
         run = null;
-        why = reason();
-      }
-      if (!why.isEmpty()) {
-        sessions.remove(foreground);
-        ext = false;
-      }
-      if (gate == null || !gate.block.equals(why)) {
+        skipped = false;
+        blocked = WindowRule.active(rules, local);
+      } else if (blocked) {
+        run = null;
+      } else {
         hide();
-        try {
-          gate = new Gate(this, foreground, why, ext);
-          gate.show();
-          shows++;
-          error = "";
-        } catch (RuntimeException ex) {
-          hide();
-          error = "拦截窗失败 · " + ex.getClass().getSimpleName();
-          if (retryRev != rev) {
-            retryRev = rev;
-            h.postDelayed(tick, 180);
-          } else a.toast("TimeGuard 无法显示，请检查悬浮窗或无障碍权限");
-          return;
-        }
+        updateNotification();
+        // No per-second timer. Keep a bounded recovery checkpoint during active use only.
+        wait = Math.min(wait, Math.min(30000, run.remaining(now)));
+        h.postDelayed(tick, Math.max(1, wait - (SystemClock.elapsedRealtime() - now)));
+        return;
       }
     }
-    Calendar cal = Calendar.getInstance();
-    int current = cal.get(11) * 60 + cal.get(12);
-    int start = d.n("from:" + foreground, 0), end = d.n("to:" + foreground, 0);
-    int delta = 1440 - current;
-    if (start != end) {
-      if (start > current) delta = Math.min(delta, start - current);
-      if (end > current) delta = Math.min(delta, end - current);
+    updateNotification();
+    String reason = blocked ? "当前是全局禁用时段。跳过后，仍需确认本次用途和时长。" : "";
+    if (gate == null
+        || !gate.id.equals(foreground)
+        || !gate.block.equals(reason)
+        || gate.ext != (expired != null)) {
+      Gate old = gate;
+      try {
+        Gate next = new Gate(this, foreground, reason, expired != null);
+        gate = next;
+        next.show();
+        attempts = 0;
+        error = "";
+        if (old != null) old.remove();
+      } catch (RuntimeException ex) {
+        if (gate != old) hide();
+        gate = old;
+        if (attempts++ < 2) {
+          h.postDelayed(tick, attempts * 100L);
+        } else {
+          hide();
+          a.toast("TimeGuard 无法显示，请检查服务权限");
+        }
+        return;
+      }
     }
-    wait = Math.min(wait, delta * 60000L - cal.get(13) * 1000L - cal.get(14) + 15);
-    h.postDelayed(tick, Math.max(25, wait));
+    if (wait != Long.MAX_VALUE)
+      h.postDelayed(tick, Math.max(1, wait - (SystemClock.elapsedRealtime() - now)));
   }
 
-  long samples, totalDraw, maxDraw;
-
-  void sample(long elapsed) {
-    if (elapsed < 0) return;
-    draw = elapsed;
-    totalDraw += draw;
-    samples++;
-    maxDraw = Math.max(maxDraw, draw);
+  void skip(Gate source) {
+    if (source != gate
+        || source.block.isEmpty()
+        || !source.id.equals(foreground)
+        || !pending.isEmpty()) return;
+    skipped = true;
+    evaluate();
   }
-
-  void clearStats() {
-    draw = -1;
-    samples = totalDraw = maxDraw = events = shows = stale = 0;
-  }
-
-  String timing() {
-    if (samples == 0) return "暂无样本";
-    return String.format(
-        Locale.CHINA,
-        "最近 %d ms    平均 %.1f ms    最慢 %d ms",
-        draw,
-        totalDraw / (double) samples,
-        maxDraw);
-  }
-
-  long retryRev = -1, drawRev = -1;
 
   void allow(Gate source, String why, int minutes, boolean extension) {
-    if (source != gate || !foreground.equals(source.id) || !pending.isEmpty()) return;
-    if (!reason().isEmpty()) {
+    if (source != gate
+        || !source.id.equals(foreground)
+        || !pending.isEmpty()
+        || !source.block.isEmpty()
+        || !a.active()
+        || !d.managed(foreground)) return;
+    if (d.blocked() && !skipped) {
       evaluate();
       return;
     }
-    Run r = new Run();
-    r.left = Math.min(minutes * Policy.MIN, d.budget(foreground));
-    r.warn = Policy.reminder(r.left, d.n("remind", 5));
-    if (!extension) d.enter(foreground);
-    r.key = d.record(foreground, why, minutes, extension);
-    sessions.put(foreground, r);
-    run = r;
-    since = SystemClock.elapsedRealtime();
+    String original = expired == null ? why : expired.original;
+
+    run =
+        new Usage(
+            foreground,
+            why,
+            minutes,
+            extension,
+            original,
+            skipped,
+            SystemClock.elapsedRealtime(),
+            System.currentTimeMillis());
+    expired = null;
+    declined = false;
+    previous = run.started;
     hide();
     evaluate();
   }
 
   void home() {
+    if (gate != null && !declined && !gate.ext && foreground.equals(gate.id)) {
+      declined = true;
+      d.log.save(
+          new Usage(
+              foreground,
+              "主动放弃",
+              0,
+              false,
+              "",
+              skipped,
+              SystemClock.elapsedRealtime(),
+              System.currentTimeMillis()),
+          Journal.DECLINE);
+    }
     boolean ok = false;
-    if (a.useA()) ok = a.watcher.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+    if (a.useA())
+      try {
+        ok = a.watcher.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME);
+      } catch (RuntimeException ignored) {
+      }
     if (!ok)
       try {
         a.startActivity(

@@ -12,6 +12,7 @@ public final class Watcher extends AccessibilityService {
     super.onServiceConnected();
     a = (App) getApplication();
     a.watcher = this;
+    a.data.flag("accessUsed", true);
     a.bridge.sync();
     a.engine.rehost();
     a.changed();

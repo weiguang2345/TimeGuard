@@ -4,13 +4,8 @@ import android.content.SharedPreferences;
 import java.util.*;
 import org.json.*;
 
-/** Stable settings format. Run-time state, history and system grants never enter backups. */
+/** Stable settings format. Back up preferences and usage, never runtime state or system grants. */
 final class Options {
-  static final String[] FIELDS = {
-    "limit", "times", "from", "to", "unlock", "cool", "grace", "pause", "tags", "more", "quick",
-    "math", "casual"
-  };
-  static final int[] MAX = {1440, 9999, 1439, 1439, 2, 600, 3600};
   static final String DEFAULT_TAGS = "办事情\n回消息\n随手打开", DEFAULT_MORE = "未完成\n等回复\n再放松";
   static final String[] LEVELS = {"简单", "中等", "困难", "自定义"};
   static final String[] PRESETS = {"0,1,20,3,1", "1,2,100,15,1", "2,11,199,15,2"};
@@ -23,7 +18,7 @@ final class Options {
                 ? DEFAULT_MORE
                 : key.equals("casual") ? "随手打开" : key.equals("quick") ? "3,5,10" : PRESETS[1];
     String global = d.str(key, def);
-    return id.isEmpty() ? global : d.str(key + ":" + id, global);
+    return global;
   }
 
   static List<String> tags(String value) {
@@ -80,10 +75,7 @@ final class Options {
   }
 
   static Policy.Question question(int[] m, Random r) {
-    if (m[0] == 1) {
-      List<Policy.Question> list = Gate.pool.get(r.nextInt(4));
-      return list.get(r.nextInt(list.size()));
-    }
+    if (m[0] == 1) return Policy.medium(r);
     int lo = m[1], hi = m[2], mask = m[3];
     int k = r.nextInt(Integer.bitCount(mask)), op = 0;
     while ((mask & (1 << op)) == 0 || k-- > 0) op++;
@@ -114,110 +106,103 @@ final class Options {
     else throw new IllegalArgumentException("未知配置类型");
   }
 
-  static int index(String field) {
-    return Arrays.asList(FIELDS).indexOf(field);
-  }
-
-  static Object validate(String field, Object val) {
-    int i = index(field);
-    if (i < 0) throw new IllegalArgumentException("未知设置项");
-    if (i < 7) {
-      if (!(val instanceof Integer) || (int) val < (i == 5 ? 1 : 0) || (int) val > MAX[i])
-        throw new IllegalArgumentException("规则数值超出范围");
-    } else if (i == 7) {
-      if (!(val instanceof Boolean)) throw new IllegalArgumentException("暂停设置无效");
-    } else {
-      if (!(val instanceof String)) throw new IllegalArgumentException("规则文本无效");
-      String s = (String) val;
-      if (i == 10) return quick(s);
-      if (i == 11) {
-        math(s);
-        return s;
-      }
-      if (i == 12 && s.length() > 24) throw new IllegalArgumentException("标签过长");
-      if (i != 12) return normalizeTags(s);
-    }
-    return val;
-  }
-
   static final String[] GLOBAL = {
-    "tags", "more", "quick", "math", "casual", "global", "remind", "theme", "hide"
+    "tags", "more", "casual", "math", "quick", "unlock", "cool", "grace", "windows", "hide", "theme"
   };
 
   static JSONObject dump(Data d) throws JSONException {
-    JSONObject root = new JSONObject().put("format", "TimeGuard").put("version", 1);
-    Map<String, ?> map = d.p.getAll();
+    JSONObject root = new JSONObject().put("format", "TimeGuard").put("version", 2);
     JSONObject defaults = new JSONObject();
+    Map<String, ?> map = d.p.getAll();
     for (String k : GLOBAL) if (map.containsKey(k)) defaults.put(k, map.get(k));
-    root.put("defaults", defaults);
-    JSONArray apps = new JSONArray();
-    Set<String> managed = d.list("apps"), white = d.list("white");
-    Set<String> ids = new TreeSet<>(managed);
-    ids.addAll(white);
-    for (String id : ids) {
-      JSONObject item = new JSONObject().put("package", id).put("white", white.contains(id));
-      for (String f : FIELDS) if (map.containsKey(key(f, id))) item.put(f, map.get(key(f, id)));
-      apps.put(item);
-    }
-    return root.put("apps", apps);
+    JSONArray ids = new JSONArray();
+    for (String pkg : new TreeSet<>(d.list("apps")))
+      if (d.managed(pkg)) ids.put(new JSONObject().put("package", pkg));
+    JSONArray records = new JSONArray();
+    for (Journal.Row row : d.log.read(0, Long.MAX_VALUE)) records.put(row.json());
+    return root.put("defaults", defaults).put("apps", ids).put("records", records);
   }
 
   static class Import {
-    Map<String, Object> settings = new HashMap<>();
-    Set<String> apps = new HashSet<>(), white = new HashSet<>();
+    final Set<String> apps = new HashSet<>();
+    final Map<String, Object> settings = new HashMap<>();
+    List<Journal.Row> rows;
     int skipped;
 
     void apply(Data d) {
-      SharedPreferences.Editor edit = d.p.edit();
-      for (String k : GLOBAL) edit.remove(k);
-      for (String k : d.p.getAll().keySet()) {
-        int i = k.indexOf(':');
-        if (i > 0 && index(k.substring(0, i)) >= 0) edit.remove(k);
-      }
-      for (Map.Entry<String, Object> s : settings.entrySet()) put(edit, s.getKey(), s.getValue());
-      edit.putStringSet("apps", apps).putStringSet("white", white).apply();
+      if (rows != null) d.log.replace(rows);
+      SharedPreferences.Editor e = d.p.edit();
+      for (String key : GLOBAL) e.remove(key);
+      for (Map.Entry<String, Object> item : settings.entrySet())
+        put(e, item.getKey(), item.getValue());
+      e.putStringSet("apps", apps).remove("white").apply();
     }
   }
 
-  static Import parse(String input, Map<String, String> installed) throws Exception {
-    if (input.length() > 1048576) throw new IllegalArgumentException("文件过大");
-    JSONObject root = new JSONObject(input);
-    if (!"TimeGuard".equals(root.getString("format")) || root.getInt("version") != 1)
-      throw new IllegalArgumentException("文件版本不兼容");
-    Import result = new Import();
-    JSONObject defaults = root.getJSONObject("defaults");
+  static Import parse(String text, Map<String, String> installed) throws Exception {
+    JSONObject root = new JSONObject(text);
+    int v = root.getInt("version");
+    if (!"TimeGuard".equals(root.getString("format")) || (v != 1 && v != 2))
+      throw new JSONException("version");
+    Import out = new Import();
+    JSONObject def = root.getJSONObject("defaults");
     for (String key : GLOBAL) {
-      if (!defaults.has(key)) continue;
-      Object value = defaults.get(key);
-      if (index(key) >= 0) value = validate(key, value);
-      else if (key.equals("hide")) {
-        if (!(value instanceof Boolean)) throw new IllegalArgumentException("任务卡片设置无效");
-      } else if (!(value instanceof Integer)
-          || (int) value < 0
-          || (int) value > (key.equals("theme") ? 2 : key.equals("remind") ? 60 : 1440))
-        throw new IllegalArgumentException("通用规则无效");
-      result.settings.put(key, value);
+      if (!def.has(key)) continue;
+      Object value = def.get(key);
+      switch (key) {
+        case "tags":
+        case "more":
+          value = normalizeTags((String) value);
+          break;
+        case "quick":
+          value = quick((String) value);
+          break;
+        case "math":
+          math((String) value);
+          break;
+        case "windows":
+          WindowRule.parse((String) value);
+          break;
+        case "casual":
+          if (((String) value).length() > 24) throw new IllegalArgumentException();
+          break;
+        case "hide":
+          if (!(value instanceof Boolean)) throw new IllegalArgumentException();
+          break;
+        default:
+          int n = (Integer) value;
+          if (n < ("cool".equals(key) ? 1 : 0)
+              || n > ("cool".equals(key) ? 600 : "grace".equals(key) ? 3600 : 2))
+            throw new IllegalArgumentException();
+      }
+      out.settings.put(key, value);
     }
-    JSONArray apps = root.getJSONArray("apps");
-    if (apps.length() > 3000) throw new IllegalArgumentException("应用过多");
-    Set<String> seen = new HashSet<>();
-    for (int i = 0; i < apps.length(); i++) {
-      JSONObject app = apps.getJSONObject(i);
+    JSONArray ids = root.getJSONArray("apps");
+    Set<String> known = new HashSet<>();
+    for (int i = 0; i < ids.length(); i++) {
+      JSONObject app = ids.getJSONObject(i);
+      if (app.optBoolean("white")) continue;
       String id = app.getString("package");
-      if (!seen.add(id) || !(app.get("white") instanceof Boolean))
-        throw new IllegalArgumentException("应用配置有误");
+      if (!known.add(id)) throw new IllegalArgumentException();
       if (!installed.containsKey(id)) {
-        result.skipped++;
+        out.skipped++;
         continue;
       }
-      if (app.getBoolean("white")) result.white.add(id);
-      else result.apps.add(id);
-      result.settings.put("label:" + id, installed.get(id));
-      for (String f : FIELDS)
-        if (app.has(f)) result.settings.put(key(f, id), validate(f, app.get(f)));
+      out.apps.add(id);
+      out.settings.put("label:" + id, installed.get(id));
     }
-    if (apps.length() > 0 && result.skipped == apps.length())
-      throw new IllegalArgumentException("本机未找到可用的受管应用");
-    return result;
+    if (!known.isEmpty() && out.apps.isEmpty())
+      throw new IllegalArgumentException("missing packages");
+    if (v == 2) {
+      JSONArray rows = root.getJSONArray("records");
+      out.rows = new ArrayList<>();
+      Set<String> seen = new HashSet<>();
+      for (int i = 0; i < rows.length(); i++) {
+        Journal.Row row = new Journal.Row(rows.getJSONObject(i));
+        if (!seen.add(row.id)) throw new IllegalArgumentException();
+        out.rows.add(row);
+      }
+    }
+    return out;
   }
 }

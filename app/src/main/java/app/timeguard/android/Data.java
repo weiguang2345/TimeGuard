@@ -11,9 +11,25 @@ final class Data {
   final SharedPreferences p;
   final Context c;
 
+  final Journal log;
+
   Data(Context ctx) {
     c = ctx;
     p = ctx.getSharedPreferences("timeguard", 0);
+    if (!b("globalDefaultsV2", false)) {
+      SharedPreferences.Editor edit = p.edit();
+      for (String key : new String[] {"tags", "more"}) {
+        LinkedHashSet<String> labels =
+            new LinkedHashSet<>(Options.tags(Options.get(this, key, "")));
+        for (String pkg : new TreeSet<>(list("apps"))) {
+          for (String value : Options.tags(str(key + ":" + pkg, "")))
+            if (labels.size() < 24) labels.add(value);
+        }
+        edit.putString(key, String.join("\n", labels));
+      }
+      edit.remove("white").putBoolean("globalDefaultsV2", true).apply();
+    }
+    log = new Journal(this);
   }
 
   String str(String k, String v) {
@@ -44,9 +60,7 @@ final class Data {
   }
 
   boolean managed(String id) {
-    return id != null
-        && p.getStringSet("apps", Collections.emptySet()).contains(id)
-        && !p.getStringSet("white", Collections.emptySet()).contains(id);
+    return id != null && p.getStringSet("apps", Collections.emptySet()).contains(id);
   }
 
   String label(String id) {
@@ -61,43 +75,12 @@ final class Data {
     return day(System.currentTimeMillis());
   }
 
-  long used(String day, String id) {
-    return p.getLong("t:" + day + ":" + id, 0);
+  List<WindowRule> windows() {
+    return WindowRule.parse(str("windows", ""));
   }
 
-  int count(String day, String id) {
-    return n("c:" + day + ":" + id, 0);
-  }
-
-  long budget(String id) {
-    String d = day();
-    return Policy.budget(n("limit:" + id, 0), used(d, id), n("global", 0), used(d, "*"));
-  }
-
-  static int minute() {
-    Calendar t = Calendar.getInstance();
-    return t.get(11) * 60 + t.get(12);
-  }
-
-  boolean blocked(String id) {
-    return Policy.restricted(n("from:" + id, 0), n("to:" + id, 0), minute());
-  }
-
-  void enter(String id) {
-    String d = day();
-    p.edit()
-        .putInt("c:" + d + ":" + id, count(d, id) + 1)
-        .putInt("c:" + d + ":*", count(d, "*") + 1)
-        .apply();
-  }
-
-  void charge(String d, String id, long ms, long key) {
-    if (ms <= 0) return;
-    p.edit()
-        .putLong("t:" + d + ":" + id, used(d, id) + ms)
-        .putLong("t:" + d + ":*", used(d, "*") + ms)
-        .putLong("use:" + key, p.getLong("use:" + key, 0) + ms)
-        .apply();
+  boolean blocked() {
+    return WindowRule.active(windows(), java.time.ZonedDateTime.now());
   }
 
   JSONArray history() {
@@ -108,30 +91,6 @@ final class Data {
     }
   }
 
-  long record(String id, String why, int minutes, boolean ext) {
-    long t = System.currentTimeMillis();
-    try {
-      JSONArray a = history();
-      SharedPreferences.Editor edit = p.edit();
-      while (a.length() >= 500) {
-        JSONObject old = a.optJSONObject(0);
-        if (old != null) edit.remove("use:" + old.optLong("at"));
-        a.remove(0);
-      }
-      a.put(
-          new JSONObject()
-              .put("at", t)
-              .put("pkg", id)
-              .put("why", why)
-              .put("casual", !ext && why.equals(Options.get(this, "casual", id)))
-              .put("min", minutes)
-              .put("ext", ext));
-      edit.putString("history", a.toString()).apply();
-    } catch (JSONException ignored) {
-    }
-    return t;
-  }
-
   String ime() {
     String setting =
         Settings.Secure.getString(c.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
@@ -140,14 +99,12 @@ final class Data {
   }
 
   static String duration(long ms) {
-    if (ms <= 0) return "0 分钟";
-    if (ms < 60000) return Math.max(1, ms / 1000) + " 秒";
-    long m = ms / 60000;
-    return (m >= 60 ? m / 60 + " 小时 " : "") + m % 60 + " 分钟";
-  }
-
-  static String clock(int m) {
-    return String.format(Locale.ROOT, "%02d:%02d", m / 60, m % 60);
+    long sec = Math.max(0, ms / 1000);
+    if (ms > 0 && sec == 0) return "不足 1 秒";
+    long h = sec / 3600, m = (sec % 3600) / 60;
+    return (h > 0 ? h + " 小时 " : "")
+        + (m > 0 ? m + " 分 " : "")
+        + ((sec % 60 > 0 || sec == 0) ? sec % 60 + " 秒" : "").trim();
   }
 
   boolean exempt() {

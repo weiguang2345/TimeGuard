@@ -58,62 +58,70 @@ final class Backup {
       }
       for (Main.Item i : m.catalog) installed.put(i.id, i.name);
     }
-    new Thread(
-            () -> {
-              try {
-                if (request == EXPORT) {
-                  byte[] buf = Options.dump(m.d).toString(2).getBytes(StandardCharsets.UTF_8);
-                  if (buf.length > 1048576) throw new IllegalArgumentException("超过 1 MB，请减少配置数量");
-                  try (OutputStream out = m.getContentResolver().openOutputStream(file, "wt")) {
-                    if (out == null) throw new IOException();
-                    out.write(buf);
-                  }
-                  m.runOnUiThread(() -> m.a.toast("已导出配置，不含使用记录"));
-                } else {
-                  ByteArrayOutputStream out = new ByteArrayOutputStream();
-                  try (InputStream in = m.getContentResolver().openInputStream(file)) {
-                    if (in == null) throw new IOException();
-                    byte[] buffer = new byte[8192];
-                    int count;
-                    while ((count = in.read(buffer)) != -1) {
-                      if (count + out.size() > 1048576)
-                        throw new IllegalArgumentException("文件超过 1 MB");
-                      out.write(buffer, 0, count);
-                    }
-                  }
-                  Options.Import cfg = Options.parse(out.toString("UTF-8"), installed);
-                  m.runOnUiThread(
-                      () -> {
-                        if (m.isDestroyed() || m.isFinishing()) return;
-                        new AlertDialog.Builder(m)
-                            .setTitle("替换当前配置？")
-                            .setMessage(
-                                "受管应用 "
-                                    + cfg.apps.size()
-                                    + " 个，白名单 "
-                                    + cfg.white.size()
-                                    + " 个，跳过 "
-                                    + cfg.skipped
-                                    + " 个。将替换当前规则、标签与外观，保留使用记录和服务授权。")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton(
-                                "导入",
-                                (v, n) -> {
-                                  cfg.apply(m.d);
-                                  m.a.engine.sessions.clear();
-                                  m.recent();
-                                  m.go(3);
-                                  m.a.toast("配置已恢复");
-                                })
-                            .show();
-                      });
-                }
-              } catch (Exception failure) {
-                m.runOnUiThread(
-                    () -> m.a.toast(request == EXPORT ? "导出失败，请检查文件位置" : "导入失败，原配置未变。请检查文件格式及大小。"));
+    m.d.log.run(
+        () -> {
+          try {
+            if (request == EXPORT) {
+              byte[] buf = Options.dump(m.d).toString().getBytes(StandardCharsets.UTF_8);
+              if (buf.length > 16777216) throw new IllegalArgumentException("备份超过 16 MB");
+              try (OutputStream out = m.getContentResolver().openOutputStream(file, "wt")) {
+                if (out == null) throw new IOException();
+                out.write(buf);
               }
-            },
-            "config-io")
-        .start();
+              m.runOnUiThread(() -> m.a.toast("已导出配置和使用记录"));
+            } else {
+              ByteArrayOutputStream out = new ByteArrayOutputStream();
+              try (InputStream in = m.getContentResolver().openInputStream(file)) {
+                if (in == null) throw new IOException();
+                byte[] buffer = new byte[8192];
+                int count;
+                while ((count = in.read(buffer)) != -1) {
+                  if (count + out.size() > 16777216)
+                    throw new IllegalArgumentException("文件超过 16 MB");
+                  out.write(buffer, 0, count);
+                }
+              }
+              Options.Import cfg = Options.parse(out.toString("UTF-8"), installed);
+              m.runOnUiThread(
+                  () -> {
+                    if (m.isDestroyed() || m.isFinishing()) return;
+                    new AlertDialog.Builder(m)
+                        .setTitle("恢复本地备份？")
+                        .setMessage(
+                            "受管应用 "
+                                + cfg.apps.size()
+                                + " 个，跳过 "
+                                + cfg.skipped
+                                + " 个。"
+                                + (cfg.rows == null
+                                    ? "旧版配置只替换名单与偏好，保留使用记录。"
+                                    : "将替换当前名单、偏好和所有使用记录，恢复 " + cfg.rows.size() + " 条记录。")
+                                + "系统授权不受影响。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton(
+                            "导入",
+                            (v, n) -> {
+                              m.a.engine.reset();
+                              m.d.log.run(
+                                  () -> {
+                                    cfg.apply(m.d);
+                                    m.runOnUiThread(
+                                        () -> {
+                                          if (!m.isDestroyed()) {
+                                            m.recent();
+                                            m.go(2);
+                                            m.a.toast("已恢复备份");
+                                          }
+                                        });
+                                  });
+                            })
+                        .show();
+                  });
+            }
+          } catch (Exception failure) {
+            m.runOnUiThread(
+                () -> m.a.toast(request == EXPORT ? "导出失败，请检查文件位置" : "导入失败，原配置未变。请检查文件格式及大小。"));
+          }
+        });
   }
 }

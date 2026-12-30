@@ -1,0 +1,39 @@
+name: 计时、拦截或兼容性问题
+description: 反馈倒计时偏差、漏拦、弹窗消失、升级异常等
+title: "[问题] "
+body:
+  - type: markdown
+    attributes:
+      value: "请使用虚构的应用名和理由举例。不要公开上传完整日志、备份、序列号、账号或密钥。"
+  - type: input
+    id: version
+    attributes:
+      label: TimeGuard 版本与来源
+      placeholder: "v2.0.0，GitHub Release，从 v1.1.0 更新"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: 手机型号、系统及 Android 版本
+      placeholder: "vivo / OriginOS / Android"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 检测模式
+      options:
+        - 自动双通道
+        - 仅无障碍
+        - 仅 Shizuku
+        - 未知或尚未安装
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 复现步骤和结果
+      description: "请写明计划时长、宽限、切出多久、是否锁屏、预期和实际结果、复现频率。"
+    validations:
+      required: true

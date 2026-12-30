@@ -1,0 +1,4 @@
+12-30 20:57:27.637  1642  1681 I am_anr  : [0,1642,system,952679945,executing service com.android.server.telecom/.components.TelecomService]
+12-30 20:57:49.795  1642  1681 I am_anr  : [0,1854,com.android.systemui,952647181,executing service com.android.systemui/.SystemUIService]
+12-30 21:00:16.321  1642  1698 I am_activity_launch_time: [0,159659402,app.timeguard.android/.Main,10708,10708]
+12-30 21:00:51.848  1642  1698 I am_activity_launch_time: [0,133082033,app.timeguard.android/.Main,9203,9203]

@@ -11,22 +11,56 @@ public class PolicyTests {
   }
 
   public static void main(String[] args) {
-    for (int m = 0; m < 1440; m++) {
-      check(!Policy.restricted(0, 0, m), "disabled");
-      check(Policy.restricted(540, 1080, m) == (m >= 540 && m < 1080), "same day");
-      check(Policy.restricted(1320, 420, m) == (m >= 1320 || m < 420), "overnight");
+
+    WindowRule overnight = new WindowRule(1, 1380, 360);
+    for (int week = 1; week <= 7; week++)
+      for (int m = 0; m < 1440; m++) {
+        check(
+            overnight.active(week, m) == (week == 1 && m >= 1380 || week == 2 && m < 360),
+            "weekday rollover");
+        check(
+            new WindowRule(31, 540, 1080).active(week, m) == (week <= 5 && m >= 540 && m < 1080),
+            "workday");
+      }
+    java.time.ZonedDateTime now =
+        java.time.ZonedDateTime.parse("2026-12-28T22:59:59+08:00[Asia/Shanghai]");
+    check(WindowRule.next(Collections.singletonList(overnight), now) == 1000, "next boundary");
+    check(
+        WindowRule.next(Collections.singletonList(overnight), now.plusSeconds(1)) == 7 * 3600000L,
+        "overnight end");
+    Random random = new Random(125);
+    for (int pass = 0; pass < 2500; pass++) {
+      long start = 31500L, wall = 1798675200000L;
+      Usage u = new Usage("a", "test", 5, false, "test", false, start, wall);
+      long t = 0, total = 0;
+      while (t < 300000) {
+        int active = 1 + random.nextInt(40000), off = 1 + random.nextInt(29000);
+        total += Math.min(active, 300000 - t);
+        t += active;
+        u.leave(start + t);
+        check(u.total == total, "foreground usage");
+        check(u.remaining(start + t) == Math.max(0, 300000 - t), "fixed deadline");
+        check(!u.returnable(start + t + 30000, 30), "exclusive grace");
+        check(!u.returnable(start + t, 0), "no grace");
+        t += off;
+        if (t >= 300000) {
+          check(!u.returnable(start + t, 30), "expired while away");
+          break;
+        }
+        check(u.returnable(start + t, 30), "grace");
+        u.enter(start + t);
+      }
+      long sum = 0;
+      for (long[] seg : u.pieces) sum += seg[1] - seg[0];
+      check(sum == total, "durable sum");
     }
-    check(Policy.budget(0, 12345, 0, 456789) == Long.MAX_VALUE, "no caps");
-    check(Policy.budget(5, 90000, 10, 540000) == 60000, "global");
-    check(Policy.budget(1, 45000, 10, 45000) == 15000, "per-app");
-    check(Policy.budget(1, 65000, 0, 65000) == 0, "exhaustion");
-    check(Policy.resume(1, 29999, 30), "grace");
-    check(!Policy.resume(1, 30000, 30), "boundary");
-    check(!Policy.resume(1, 0, 0), "immediate");
-    check(!Policy.resume(0, 0, 30), "expired");
-    check(Policy.reminder(180000, 5) == 60000, "short reminder");
-    check(Policy.reminder(60000, 5) == 0, "1 min");
-    check(Policy.reminder(3600000, 5) == 300000, "long reminder");
+    Usage clock = new Usage("a", "test", 1, false, "test", false, 0, 10000000000L);
+    clock.checkpoint(20000);
+    clock.checkpoint(76000);
+    check(
+        clock.total == 60000 && clock.remaining(76000) == 0,
+        "wall time adjustments and delayed callbacks");
+    check(Usage.overlap(119000, 181000, 120000, 180000) == 60000, "split midnight");
     Policy.Order events = new Policy.Order();
     for (int i = 0; i < 1000; i++) {
       long t = i * 100L;
@@ -58,7 +92,7 @@ public class PolicyTests {
     System.out.println(
         "Policy OK: "
             + n
-            + " assertions, including 1000 simulated event sequences and "
+            + " assertions, including 2500 randomized timers, 1000 simulated event sequences and "
             + total
             + " questions.");
   }
