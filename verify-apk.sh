@@ -8,9 +8,12 @@ bt=$sdk/build-tools/35.0.0
 "$bt/zipalign" -c 4 "$apk"
 info=$("$bt/aapt" dump badging "$apk")
 echo "$info"
+perms=$("$bt/aapt" dump permissions "$apk")
+echo "$perms"
 grep -Fq "name='app.timeguard.android' versionCode='200' versionName='2.0.0'" <<<"$info"
 grep -Fq "launchable-activity: name='app.timeguard.android.Main'" <<<"$info"
-if grep -Eq "android.permission.(INTERNET|ACCESS_NETWORK_STATE|QUERY_ALL_PACKAGES|PACKAGE_USAGE_STATS)" <<<"$info"; then
+denied='android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE|CHANGE_NETWORK_STATE|CHANGE_WIFI_STATE|QUERY_ALL_PACKAGES|PACKAGE_USAGE_STATS)'
+if grep -Eq "$denied" <<<"$info" || grep -Eq "uses-permission: name='$denied'" <<<"$perms"; then
   echo 'Unexpected permission' >&2
   exit 1
 fi

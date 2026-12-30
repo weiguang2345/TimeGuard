@@ -4,17 +4,31 @@ Android 8.0 以上的离线应用使用提醒工具。包名 `app.timeguard.andr
 
 打开应用前写下理由、选好时长。到点后回看最初的打算，自行决定结束或加时。
 
-[![TimeGuard Android CI](https://github.com/weiguang2345/TimeGuard/actions/workflows/android-ci.yml/badge.svg?branch=main)](https://github.com/weiguang2345/TimeGuard/actions/workflows/android-ci.yml?query=branch%3Amain) · [Releases](https://github.com/weiguang2345/TimeGuard/releases) · [问题反馈](https://github.com/weiguang2345/TimeGuard/issues/new/choose) · [CI 工作流](https://github.com/weiguang2345/TimeGuard/actions/workflows/android-ci.yml)
+[![TimeGuard Android CI](https://github.com/weiguang2345/TimeGuard/actions/workflows/android-ci.yml/badge.svg?branch=main)](https://github.com/weiguang2345/TimeGuard/actions/workflows/android-ci.yml?query=branch%3Amain)
+[![最新版本](https://img.shields.io/github/v/release/weiguang2345/TimeGuard?label=release&sort=semver)](https://github.com/weiguang2345/TimeGuard/releases/latest)
+[![下载量](https://img.shields.io/github/downloads/weiguang2345/TimeGuard/total?label=downloads)](https://github.com/weiguang2345/TimeGuard/releases)
+[![Android](https://img.shields.io/badge/Android-8.0%2B-3DDC84?logo=android&logoColor=white)](#)
+[![License](https://img.shields.io/github/license/weiguang2345/TimeGuard?label=license)](LICENSE)
 
-[使用与升级](#从-v110-升级) · [版本记录](CHANGELOG.md) · [耗电与实测方法](docs/POWER.md) · [测试报告](docs/验证说明.md) · [参与开发](CONTRIBUTING.md)
+[下载](#下载) · [使用与升级](#从-v110-升级) · [隐私政策](PRIVACY.md) · [安全政策](SECURITY.md) · [版本记录](CHANGELOG.md) · [耗电与实测](docs/POWER.md) · [测试报告](docs/验证说明.md) · [参与开发](CONTRIBUTING.md) · [问题反馈](https://github.com/weiguang2345/TimeGuard/issues/new/choose) · [讨论](https://github.com/weiguang2345/TimeGuard/discussions)
+
+## 下载
+
+- **最新正式版 v2.0.0**：[TimeGuard-v2.0.0.apk](https://github.com/weiguang2345/TimeGuard/releases/download/v2.0.0/TimeGuard-v2.0.0.apk)（约 105 KB，无网络权限）
+- 校验：[SHA256SUMS](https://github.com/weiguang2345/TimeGuard/releases/download/v2.0.0/SHA256SUMS)，APK SHA-256：`a16a422d7f79e6a45fec7697936955454470847239aaac5cfc899d1c70339bc2`
+- 历史版本：[v1.1.0](https://github.com/weiguang2345/TimeGuard/releases/tag/v1.1.0) · [全部 Releases](https://github.com/weiguang2345/TimeGuard/releases)
+- 从 v1.1.0 升级请直接覆盖安装，旧版必须是同签名的 v1.1.0，不要先卸载或清除数据。
+
+## 界面预览
 
 <p align="center">
-  <img src="docs/screenshots/v20-today.png" width="30%" alt="今日前台时间轴与用途">
-  <img src="docs/screenshots/v20-week.png" width="30%" alt="近七天的使用记录">
-  <img src="docs/screenshots/v20-month.png" width="30%" alt="近三十天的热力图和理由墙">
+  <img src="docs/screenshots/v20-today.png" width="23%" alt="主页：今日前台时间轴与用途">
+  <img src="docs/screenshots/v20-gate.png" width="23%" alt="拦截界面：回看理由并选择结束或加时">
+  <img src="docs/screenshots/v20-week.png" width="23%" alt="统计页面：近七天使用记录">
+  <img src="docs/screenshots/v20-settings.png" width="23%" alt="设置页面：确认方式、返回宽限与服务状态">
 </p>
 
-以上为虚构数据的界面预览。安装包请从 [Releases](https://github.com/weiguang2345/TimeGuard/releases) 下载，在附件中找到 APK 和 SHA256SUMS。
+<p align="center">主页 · 拦截确认 · 统计 · 设置（虚构数据预览）</p>
 
 ## 从 v1.1.0 升级
 
@@ -62,6 +76,11 @@ Android 8.0 以上的离线应用使用提醒工具。包名 `app.timeguard.andr
 - 「导出备份」将名单、全局规则、外观及完整历史保存为明文 JSON。文件含应用名、包名和使用理由，请保存到受信任的本地目录。v2 备份恢复会替换现有设置与全部明细，v1 仅恢复支持的全局偏好和名单，保留现有历史。导入前先检查字段与范围，展示记录数、可用和跳过的应用数。单个文件上限 16 MiB。若名单非空但没有可用应用，取消导入。系统授权、服务开关和正在进行的计时不会随备份转移。
 - Android 权限清单中无 INTERNET 或网络状态权限。系统文件选择器请求仅限本地，应用不含广告或远程统计。Shizuku 是独立的第三方应用。
 
+## 隐私与安全
+
+- 完全离线：数据仅保存在应用私有目录，不收集、不上传；安装包无网络权限，不含广告、遥测、崩溃上报或自动联网更新。权限用途、数据删除方式见 [隐私政策](PRIVACY.md)。
+- 漏洞请在 [GitHub Security Advisories](https://github.com/weiguang2345/TimeGuard/security/advisories/new) 私下报告，签名指纹和 APK 校验值见 [安全政策](SECURITY.md)。
+
 ## 工程与构建
 
 完整应用源码和测试在 app/src 下。采用 Java 与 Android 原生 View 实现 Material 风格界面，避免将 Compose 运行库加载到拦截路径中。原应用的心算题库规则经改写保留，窗口检测和界面独立实现。没有申请 INTERNET、QUERY_ALL_PACKAGES、使用情况访问、截图或存储权限。
@@ -85,6 +104,13 @@ Android 8.0 以上的离线应用使用提醒工具。包名 `app.timeguard.andr
 
 已安装 SDK 35、Build Tools 35.0.0、JDK 21、zip 后设置 ANDROID_SDK_ROOT，执行 `bash build-local.sh`。脚本运行 AAPT2、javac、D8、zipalign 与 apksigner，产物为 `build/local/TimeGuard.apk`。首次自动生成本地测试证书。可用 TG_KEYSTORE 和 TG_PASS 环境变量指定自己的密钥库及密码。默认密码仅用于本机开发。执行 `bash test.sh` 可独立运行 Java 规则测试，不需要 Android SDK。
 
+### 持续集成
+
+- `android-ci.yml`：主分支、版本标签、面向主分支的 PR 和手动触发；运行规则测试、构建并用一次性证书校验 APK（含无网络权限检查）、版本与包名一致性检查，以及 API 26/30/35 的 Robolectric 框架测试。测试依赖与 Robolectric SDK jar 带缓存，失败时保留测试报告附件。
+- `codeql.yml`：对 Java 源码执行 CodeQL 安全扫描。
+- `dependency-review.yml`：在 PR 中检查新增依赖的高危漏洞。
+- Dependabot 按月检查 Actions 与 Gradle 依赖，次要和补丁更新分组提交，Gradle 大版本（含 AGP、Gradle Wrapper）需人工评估。
+
 ### 模块
 
 | 类 | 功能 |
@@ -100,7 +126,6 @@ Android 8.0 以上的离线应用使用提醒工具。包名 `app.timeguard.andr
 ### 第三方来源
 
 - [给一个理由](https://github.com/randi0818/reason-app) 是 v2 记录页面和交互的主要参考。图表、事件处理和数据库使用 Java 与 Android 原生 API 重新编写。参考项目许可附于 licenses。
-
 - [TimeLock 2.1](https://github.com/kokoroyi/TimeLock/tree/a2718f033511b5a2223ea01a99b1f94111f2c95b) 提供交互和题库参考，MIT 声明见 licenses。
 - [Shizuku API](https://github.com/RikkaApps/Shizuku-API) 13.1.5 的 api、provider、aidl、shared 四个 classes.jar 取自 Maven Central 的 dev.rikka.shizuku AAR，MIT 声明随附。应用不内置 Shizuku 管理器。
 - AndroidX Annotation 1.3.0 仅编译时使用，Gradle Wrapper 采用上游 8.11.1 版本。相关许可在 licenses 中。
@@ -110,3 +135,7 @@ Android 8.0 以上的离线应用使用提醒工具。包名 `app.timeguard.andr
 ## 测试与截图
 
 [验证说明与真机验收清单](docs/验证说明.md) 包含安装包摘要、测试范围和未验证的部分。界面样图见 docs/screenshots 文件夹，来自 Android 测试框架的原生视图渲染。
+
+## 许可证
+
+本项目以 [GNU General Public License v3.0](LICENSE) 发布。第三方组件、参考项目和 Gradle Wrapper 的许可声明保留在 [licenses/](licenses/)。
