@@ -22,28 +22,60 @@ jars=(
 )
 [ -z "$api35" ] || jars+=("$api35")
 
-base_url="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented"
 local_repo="$HOME/.m2/repository/org/robolectric/android-all-instrumented"
+# Mirrors are tried in order; on HTTP 429/5xx immediately fall through to the next
+# one instead of honoring Maven Central's long Retry-After delay.
+base_urls=(
+  "https://maven-central.storage-download.googleapis.com/maven2"
+  "https://repo1.maven.org/maven2"
+  "https://repo.maven.apache.org/maven2"
+)
 
-for version in "${jars[@]}"; do
-  dir="$local_repo/$version"
-  dest="$dir/$version.jar"
+jar_ok() {
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -tq "$1" >/dev/null 2>&1
+  else
+    jar tf "$1" >/dev/null 2>&1
+  fi
+}
+
+fetch_one() {
+  local version="$1"
+  local dir="$local_repo/$version"
+  local dest="$dir/$version.jar"
   if [ -s "$dest" ]; then
     echo "Robolectric SDK jar already cached: $version"
-    continue
+    return 0
   fi
   mkdir -p "$dir"
-  tmp="$dest.part"
+  local tmp="$dest.part"
   rm -f "$tmp"
-  echo "Fetching Robolectric SDK jar: $version"
-  curl --fail --location --silent --show-error \
-    --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 30 \
-    --max-time 600 -o "$tmp" "$base_url/$version/$version.jar"
-  if ! unzip -tq "$tmp" >/dev/null 2>&1; then
+  local base
+  for base in "${base_urls[@]}"; do
+    echo "Fetching Robolectric SDK jar $version from $base"
+    if curl --fail --location --silent --show-error \
+        --connect-timeout 20 --max-time 240 \
+        --speed-time 30 --speed-limit 20480 \
+        -o "$tmp" "$base/org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar" \
+       && jar_ok "$tmp"; then
+      mv "$tmp" "$dest"
+      echo "Fetched $version ($(wc -c < "$dest") bytes)"
+      return 0
+    fi
     rm -f "$tmp"
-    echo "Downloaded file is not a valid jar: $version" >&2
-    exit 1
-  fi
-  mv "$tmp" "$dest"
-  echo "Fetched $version ($(wc -c < "$dest") bytes)"
+    echo "Mirror attempt failed for $version: $base" >&2
+  done
+  echo "Could not download Robolectric SDK jar: $version" >&2
+  return 1
+}
+
+pids=()
+for version in "${jars[@]}"; do
+  fetch_one "$version" &
+  pids+=("$!")
 done
+failed=0
+for pid in "${pids[@]}"; do
+  wait "$pid" || failed=1
+done
+exit "$failed"
