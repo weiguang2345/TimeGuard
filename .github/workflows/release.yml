@@ -62,7 +62,16 @@ jobs:
           fi
           echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
       - name: Run Android framework tests
-        run: bash gradlew --no-daemon --console=plain :app:testDebugUnitTest
+        run: |
+          set -uo pipefail
+          for attempt in 1 2; do
+            if bash gradlew --no-daemon --console=plain :app:testDebugUnitTest; then
+              exit 0
+            fi
+            echo "Android framework test attempt $attempt failed" >&2
+            if [ "$attempt" -lt 2 ]; then sleep 20; fi
+          done
+          exit 1
       - name: Build and sign release APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}

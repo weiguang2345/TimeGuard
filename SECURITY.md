@@ -37,7 +37,11 @@
 
   `8058d6acf55a6fcbb15085a6a6cd1f7c6896138109274d848c58937ebfe32168`
 
-- Release 附件提供 `SHA256SUMS`。`TimeGuard-v2.0.0.apk`（107,266 字节）的 SHA-256 为：
+- Release 附件提供 `SHA256SUMS`。`TimeGuard-v2.1.1.apk`（115,458 字节）的 SHA-256 为：
+
+  `083924cd533c26ee942892e898164e0b3e8873ab3223fc3bc78356ef90d8d52e`
+
+- `TimeGuard-v2.0.0.apk`（107,266 字节）的 SHA-256 为：
 
   `a16a422d7f79e6a45fec7697936955454470847239aaac5cfc899d1c70339bc2`
 
