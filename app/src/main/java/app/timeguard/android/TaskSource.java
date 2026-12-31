@@ -26,7 +26,7 @@ public final class TaskSource extends Binder {
   private final HandlerThread thread = new HandlerThread("focus-events");
   private final Handler handler;
   private String last;
-  private int ownerUid = -1;
+  private volatile int ownerUid = -1;
 
   public TaskSource() {
     attachInterface(null, ID);
@@ -34,7 +34,24 @@ public final class TaskSource extends Binder {
     handler = new Handler(thread.getLooper());
   }
 
-  private final Runnable read = () -> publish(false);
+  // Keep one pending stack read. A burst must not keep moving it to
+  // the end of the queue. A forced query upgrades a pending callback.
+  private boolean queued, forceRead;
+
+  private synchronized void requestRead(boolean force) {
+    forceRead |= force;
+    if (!queued) queued = handler.post(this::drainReads);
+  }
+
+  private void drainReads() {
+    boolean force;
+    synchronized (this) {
+      queued = false;
+      force = forceRead;
+      forceRead = false;
+    }
+    publish(force);
+  }
 
   private void start() throws Exception {
     if (listener != null) return;
@@ -67,8 +84,7 @@ public final class TaskSource extends Binder {
           @Override
           protected boolean onTransact(int code, Parcel d, Parcel r, int f) throws RemoteException {
             if (code >= FIRST_CALL_TRANSACTION && code <= LAST_CALL_TRANSACTION) {
-              handler.removeCallbacks(read);
-              handler.post(read);
+              requestRead(false);
               if (r != null) r.writeNoException();
               return true;
             }
@@ -287,7 +303,11 @@ public final class TaskSource extends Binder {
     }
     if (code == EXEMPT || code == RESTORE) {
       in.enforceInterface(ID);
-      if (client != null) handler.post(() -> power(code == EXEMPT));
+      if (caller == ownerUid)
+        handler.post(
+            () -> {
+              if (client != null && caller == ownerUid) power(code == EXEMPT);
+            });
       return true;
     }
     if (code == REGISTER || code == QUERY) {
@@ -316,7 +336,7 @@ public final class TaskSource extends Binder {
                 }
               }
             });
-      } else handler.post(() -> publish(true));
+      } else if (caller == ownerUid) requestRead(true);
       return true;
     }
     return super.onTransact(code, in, reply, flags);

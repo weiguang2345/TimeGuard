@@ -47,7 +47,7 @@ final class Bridge implements ServiceConnection {
         new Shizuku.UserServiceArgs(new ComponentName(a, TaskSource.class))
             .daemon(false)
             .processNameSuffix("window")
-            .version(211)
+            .version(230)
             .tag("timeguard-window");
     Shizuku.addBinderReceivedListenerSticky(
         () ->
@@ -183,8 +183,18 @@ final class Bridge implements ServiceConnection {
     }
   }
 
+  // Let the current event attach the overlay before requesting a second
+  // opinion. Collapse requests already queued on the same UI turn.
+  private boolean queryPending;
+
   void query() {
-    if (ready) send(TaskSource.QUERY, null);
+    if (!ready || queryPending) return;
+    queryPending = true;
+    a.ui.post(
+        () -> {
+          queryPending = false;
+          if (ready && a.useS()) send(TaskSource.QUERY, null);
+        });
   }
 
   @Override

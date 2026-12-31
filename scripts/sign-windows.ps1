@@ -12,14 +12,14 @@ $aapt=Join-Path $tools 'aapt.exe'
 foreach ($tool in @($signer,$align,$aapt)) {
   if (!(Test-Path -LiteralPath $tool)) {throw "Missing $tool"}
 }
-if (!$Apk) { $Apk=Join-Path $PSScriptRoot 'TimeGuard-v2.1.1-unsigned.apk' }
+if (!$Apk) { $Apk=Join-Path $PSScriptRoot 'TimeGuard-v2.3.0-unsigned.apk' }
 if (!$Store) { $Store=(Read-Host 'Path to timeguard.p12').Trim('"') }
 $Apk=(Resolve-Path -LiteralPath $Apk).Path
 $Store=(Resolve-Path -LiteralPath $Store).Path
-$out=Join-Path (Split-Path $Apk) 'TimeGuard-v2.1.1-local-signed.apk'
+$out=Join-Path (Split-Path $Apk) 'TimeGuard-v2.3.0-local-signed.apk'
 if (Test-Path -LiteralPath $out) {throw 'Output exists. Move it first.'}
 $info=& $aapt dump badging $Apk
-if ($LASTEXITCODE -ne 0 -or $info[0] -notlike "*name='app.timeguard.android' versionCode='211' versionName='2.1.1'*") {throw 'Unexpected package or version'}
+if ($LASTEXITCODE -ne 0 -or $info[0] -notlike "*name='app.timeguard.android' versionCode='230' versionName='2.3.0'*") {throw 'Unexpected package or version'}
 & $align -c 4 $Apk
 if ($LASTEXITCODE -ne 0) {throw 'Alignment check failed'}
 $temp=Join-Path (Split-Path $Apk) (([guid]::NewGuid().ToString())+'.apk')

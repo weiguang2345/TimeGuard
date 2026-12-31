@@ -9,6 +9,7 @@ import android.widget.*;
 public final class App extends Application {
   Data data;
   Engine engine;
+  final DeviceUsage device = new DeviceUsage(this);
   Bridge bridge;
   Watcher watcher;
   Keep keep;

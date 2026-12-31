@@ -105,6 +105,7 @@ final class Backup {
                               m.d.log.run(
                                   () -> {
                                     cfg.apply(m.d);
+                                    m.a.device.invalidate(true);
                                     m.runOnUiThread(
                                         () -> {
                                           if (!m.isDestroyed()) {

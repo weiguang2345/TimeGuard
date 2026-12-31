@@ -38,8 +38,8 @@ final class OptionDialogs {
     if (!pkg.isEmpty() && !draft.containsKey(k)) return "跟随全局";
     String v = value(k);
     if (k.equals("math")) {
-      int[] a = Options.math(v);
-      return Options.LEVELS[a[0]] + "  ·  " + a[4] + " 道题";
+      int[] a = Options.displayedMath(v);
+      return Options.levelName(a[0]) + "  ·  " + a[4] + " 道题";
     }
     if (k.equals("quick")) return v.replace(",", " / ") + " 分钟";
     if (v.isEmpty()) return "仅手动输入";
@@ -120,7 +120,7 @@ final class OptionDialogs {
   }
 
   void math() {
-    int[] old = Options.math(value("math")), which = {old[0]};
+    int[] old = Options.displayedMath(value("math")), which = {old[0]};
     LinearLayout box = u.col(), custom = u.col();
     TextView note = u.add(box, u.sub(""), 4);
     String[] descriptions = {
@@ -152,11 +152,11 @@ final class OptionDialogs {
             v -> {
               int mask = 0;
               for (int i = 0; i < 4; i++) if (buttons[i].isChecked()) mask |= 1 << i;
-              String result =
-                  which[0] < 3
-                      ? Options.PRESETS[which[0]]
-                      : "3," + Ui.val(min) + "," + Ui.val(max) + "," + mask + "," + Ui.val(count);
               try {
+                String result =
+                    which[0] != 3
+                        ? Options.preset(which[0])
+                        : "3," + Ui.val(min) + "," + Ui.val(max) + "," + mask + "," + Ui.val(count);
                 Options.math(result);
                 save("math", result);
                 dlg.dismiss();

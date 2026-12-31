@@ -38,6 +38,7 @@ final class Engine {
   String skipWindow = "";
   Usage run, expired;
   Gate gate;
+  final ReflectionPrompt.Deck deck = new ReflectionPrompt.Deck();
   long stopSerial;
   String justStopped = "";
   long ignoreUntil;
@@ -140,19 +141,6 @@ final class Engine {
     if (status == StopPolicy.DENIED) home();
   }
 
-  void recents(Gate source) {
-    if (source != gate || source.closing || !a.useA() || !pending.isEmpty()) return;
-    try {
-      if (a.watcher.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)) {
-        clearFocus();
-        h.postDelayed(a.bridge::query, 350);
-        return;
-      }
-    } catch (RuntimeException ignored) {
-    }
-    a.toast("请使用系统手势打开多任务界面");
-  }
-
   long previous;
   String lastNotification = "";
 
@@ -235,7 +223,10 @@ final class Engine {
                 a.bridge.query();
               }
             } else if (Intent.ACTION_INPUT_METHOD_CHANGED.equals(action)) ime = d.ime();
-            else if (!sleeping && !foreground.isEmpty()) evaluate();
+            else if (!sleeping && !foreground.isEmpty()) {
+              evaluate();
+              if (gate != null) gate.loadToday();
+            }
           }
         };
     if (Build.VERSION.SDK_INT >= 33) a.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED);
@@ -272,10 +263,24 @@ final class Engine {
     long now = SystemClock.uptimeMillis();
     if (time <= 0 || time > now) time = now;
     if (time < order.last) return;
-    if (pkg.equals(justStopped) && SystemClock.elapsedRealtime() < ignoreUntil) return;
-    if (pkg.equals(a.getPackageName()) && gate != null && !fromShizuku) return;
-    if (!fromShizuku && a.shReady() && d.managed(pkg) && (!pkg.equals(foreground) || gate != null))
+    // A late accessibility callback can describe the closing window. Ask for
+    // fresh evidence, but never discard a verified immediate reopen.
+    if (!fromShizuku
+        && pkg.equals(justStopped)
+        && SystemClock.elapsedRealtime() < ignoreUntil
+        && a.shReady()) {
       a.bridge.query();
+      return;
+    }
+    if (fromShizuku && pkg.equals(justStopped)) {
+      justStopped = "";
+      h.removeCallbacks(settle);
+    }
+    if (pkg.equals(a.getPackageName()) && gate != null && !fromShizuku) return;
+    if (!fromShizuku
+        && d.managed(pkg)
+        && (!pkg.equals(foreground) || !pending.isEmpty())
+        && a.shReady()) a.bridge.query();
     if (pkg.equals(foreground)) {
       h.removeCallbacks(exit);
       pending = "";
@@ -337,7 +342,9 @@ final class Engine {
     Usage saved = grants.get(id);
     if (saved != null) {
       long at = Math.max(saved.away, stamp);
-      if (saved.returnable(now)) {
+      // A delayed return event may precede the deadline even if the main
+      // looper processes it later. evaluate() still enforces the deadline now.
+      if (at <= now && saved.returnable(at)) {
         run = saved;
         run.enter(at);
         skipWindow = run.skipWindow;
@@ -509,6 +516,10 @@ final class Engine {
       evaluate();
       return;
     }
+    if (expired != null && expired.endedAt != 0) {
+      expired.endedAt = 0;
+      d.log.save(expired, Journal.OPEN);
+    }
     String original = expired == null ? why : expired.original;
 
     run =
@@ -534,6 +545,16 @@ final class Engine {
   }
 
   void decline() {
+    if (gate != null
+        && gate.ext
+        && expired != null
+        && !expired.extension
+        && expired.endedAt == 0
+        && foreground.equals(gate.id)) {
+      expired.endedAt = System.currentTimeMillis();
+      d.log.save(expired, Journal.OPEN);
+      return;
+    }
     if (gate != null && !declined && !gate.ext && foreground.equals(gate.id)) {
       declined = true;
       d.log.save(

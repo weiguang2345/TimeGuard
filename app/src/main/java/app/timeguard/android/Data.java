@@ -29,6 +29,13 @@ final class Data {
       }
       edit.remove("white").putBoolean("globalDefaultsV2", true).apply();
     }
+    // Upgrade only the untouched defaults once. Never repopulate a list
+    // that the user cleared, edited or later restored.
+    if (!b("purposes220", false)) {
+      SharedPreferences.Editor ed = p.edit();
+      if (Options.OLD_TAGS.equals(str("tags", ""))) ed.putString("tags", Options.DEFAULT_TAGS);
+      ed.putBoolean("purposes220", true).apply();
+    }
     log = new Journal(this);
   }
 

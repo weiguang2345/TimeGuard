@@ -28,20 +28,126 @@ final class Gate extends Ui {
   TextView prompt;
   long until;
   boolean attached;
-  TextView home, tasks;
+  TextView home;
   ScrollView warning;
   boolean closing;
   long request;
   Runnable backRegistration;
   final Runnable closeTimeout = this::timedOut;
-  TextView repeat;
-  Map<String, Integer> counts = Collections.emptyMap();
+  TextView repeat, summary, counts, headline;
+  private long displayedAt;
+  private boolean interacted;
+
+  static String ago(long now, long at) {
+    if (at <= 0 || at > now) return "";
+    long delta = (now - at) / 1000;
+    if (delta < 60) return "刚刚";
+    if (delta < 3600) return (delta / 60) + " 分钟前";
+    if (delta < 86400) return (delta / 3600) + " 小时前";
+    return (delta / 86400) + " 天前";
+  }
+
+  Journal.Today today;
+  int loadSerial;
+  final ReflectionPrompt.Motif motif;
+  final String question;
+
+  void loadToday() {
+    final int serial = ++loadSerial;
+    d.log.today(
+        id,
+        values -> {
+          if (!attached || engine.gate != this || serial != loadSerial) return;
+          today = values;
+          if (values == null) {
+            summary.setText("今日统计暂不可用");
+            repeat.setText("");
+            return;
+          }
+          java.time.LocalDate day = DeviceUsage.date(values.from);
+          boolean enabled = engine.a.device.enabled();
+          showUsage(values, null, !enabled);
+          if (!enabled) return;
+          engine.a.device.query(
+              day,
+              1,
+              true,
+              report -> {
+                if (!attached || engine.gate != this || serial != loadSerial) return;
+                showUsage(values, report, true);
+              });
+        });
+  }
+
+  void showUsage(Journal.Today local, DeviceUsage.Report report, boolean complete) {
+    DeviceUsage.Metric m = report == null ? null : report.get(DeviceUsage.date(local.from), id);
+    boolean system = m != null && (m.used > 0 || local.used == 0);
+    long used = system ? m.used : local.used;
+    boolean measured = m != null && m.hasEvents;
+    int visits = measured ? m.visits : local.visits;
+    long last = report == null ? 0 : report.previous(id);
+    last = Math.max(last, local.lastExit);
+    long now = System.currentTimeMillis();
+    String age = ago(now, last);
+    summary.setText("今日 " + Data.duration(used).replace(" ", "") + " · " + (system ? "系统" : "本地"));
+    counts.setText("打开 " + (measured ? "" : "约 ") + visits + " 次   解锁 " + local.opens + " 次");
+    lastUse.setText(age.isEmpty() ? "" : "上次使用 · " + age);
+    lastUse.setVisibility(age.isEmpty() ? View.GONE : View.VISIBLE);
+    updateCount();
+    if (complete
+        && loadSerial == 1
+        && !interacted
+        && purpose != null
+        && purpose.length() == 0
+        && !ext
+        && block.isEmpty()
+        && !closing
+        && !showingRisk()
+        && SystemClock.uptimeMillis() - displayedAt < 600) {
+      String next =
+          engine.deck.mixed(
+              question,
+              used,
+              visits,
+              age.isEmpty() ? -1 : now - last,
+              local.extensions,
+              local.reasons.getOrDefault(local.top, 0),
+              java.time.LocalTime.now().getHour());
+      if (!question.equals(next)) headline.setText(next);
+    }
+  }
+
+  TextView lastUse;
 
   void updateCount() {
-    if (repeat == null) return;
-    int n = counts.getOrDefault(purpose.getText().toString().trim(), 0);
-    repeat.setVisibility(n > 0 ? View.VISIBLE : View.GONE);
-    if (n > 0) repeat.setText("今天已用这个理由打开 " + n + " 次");
+    if (today == null) return;
+    String selected = purpose == null || ext ? "" : purpose.getText().toString().trim();
+    if (!selected.isEmpty()) {
+      repeat.setText("今天用这个理由打开 " + today.reasons.getOrDefault(selected, 0) + " 次");
+    } else if (!today.top.isEmpty()) {
+      String label = today.top;
+      if (label.codePointCount(0, label.length()) > 12)
+        label = label.substring(0, label.offsetByCodePoints(0, 12)) + "…";
+      repeat.setText("最常用「" + label + "」  " + today.reasons.get(today.top) + " 次");
+    } else {
+      repeat.setText(today.opens == 0 ? "今天还没有解锁记录" : "今天还没有记录用途");
+    }
+  }
+
+  void overview(LinearLayout body) {
+    int accent = dark ? motif.nightInk : motif.ink;
+    LinearLayout band = add(body, row(), 14);
+    band.setBackground(box(dark ? motif.nightBg : motif.bg, 16));
+    pad(band, 14, 12);
+    LinearLayout lines = flex(band, col(), 0);
+    summary = add(lines, text("今日使用  ·  读取中", 16, ink, true), 0);
+    counts = add(lines, text("", 14, ink, false), 5);
+    repeat = add(lines, text("", 13, accent, false), 5);
+    repeat.setSingleLine();
+    repeat.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+    LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(dp(48), dp(48));
+    lp.leftMargin = dp(6);
+    band.addView(new ReflectionPrompt(c, motif, accent), lp);
   }
 
   Gate(Engine e, String id, String reason, boolean ext) {
@@ -52,10 +158,19 @@ final class Gate extends Ui {
     this.ext = ext;
     wm = c.getSystemService(WindowManager.class);
     mode = d.n("unlock", 1);
+    motif = e.deck.motif();
+    question = block.isEmpty() ? e.deck.question(ext) : "先休息一下";
     root =
         new LinearLayout(c) {
           @Override
+          public boolean dispatchTouchEvent(MotionEvent ev) {
+            if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) interacted = true;
+            return super.dispatchTouchEvent(ev);
+          }
+
+          @Override
           public boolean dispatchKeyEvent(KeyEvent ev) {
+            interacted = true;
             if (ev.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(ev);
             if (ev.getAction() == KeyEvent.ACTION_UP && !ev.isCanceled()) back();
             return true;
@@ -77,9 +192,16 @@ final class Gate extends Ui {
     icon.setImageResource(R.mipmap.mark);
     e.a.loadIcon(id, icon);
     LinearLayout info = flex(top, col(), 0);
-    add(info, tag("TimeGuard"), 0);
-    add(info, title(d.label(id)), 3);
-    add(body, text(!block.isEmpty() ? "先休息一下" : ext ? "时间到了" : "这次想做什么？", 24, ink, true), 26);
+    add(info, tag(ext ? "TimeGuard  ·  时间到了" : "TimeGuard"), 0);
+    TextView appName = add(info, title(d.label(id)), 3);
+    appName.setSingleLine();
+    appName.setEllipsize(TextUtils.TruncateAt.END);
+    lastUse = sub("");
+    lastUse.setMaxWidth(dp(130));
+    top.addView(lastUse, new LinearLayout.LayoutParams(-2, -2));
+    lastUse.setVisibility(View.GONE);
+    headline = add(body, text(question, 21, ink, true), 17);
+    overview(body);
     if (!block.isEmpty()) {
       add(body, sub(block), 10);
       add(body, btn("本次跳过", false, () -> e.skip(this)), 24);
@@ -91,11 +213,6 @@ final class Gate extends Ui {
           9);
     }
     if (block.isEmpty()) build(body);
-    tasks = btn("多任务", false, () -> e.recents(this));
-    tasks.setVisibility(engine.a.useA() ? View.VISIBLE : View.GONE);
-    tasks.setTextSize(13);
-    tasks.setContentDescription("打开系统多任务界面管理小窗");
-    top.addView(tasks, new LinearLayout.LayoutParams(-2, -2));
     home =
         btn(
             ext ? "结束使用" : "我不用了",
@@ -161,18 +278,6 @@ final class Gate extends Ui {
     LinearLayout.LayoutParams plusParams = new LinearLayout.LayoutParams(dp(46), -2);
     plusParams.leftMargin = dp(8);
     input.addView(plus, plusParams);
-    if (!ext) {
-      repeat = add(first, sub(""), 8);
-      repeat.setVisibility(View.GONE);
-      d.log.repeat(
-          id,
-          values -> {
-            if (engine.gate == this) {
-              counts = values;
-              updateCount();
-            }
-          });
-    }
     step2 = add(body, panel(), 12);
     add(step2, tag("使用时长"), 0);
     LinearLayout times = strip(step2);
@@ -187,7 +292,7 @@ final class Gate extends Ui {
           });
     add(step2, mins, 9);
     step3 = add(body, panel(), 15);
-    math = Options.math(Options.get(d, "math", id));
+    if (mode == 1) math = Options.displayedMath(Options.get(d, "math", id));
     answer = field("填写答案", "", true);
     if (mode == 1) {
       prompt = add(step3, title(""), 0);
@@ -225,7 +330,12 @@ final class Gate extends Ui {
           return false;
         });
     go = add(body, btn("", true, this::submit), 14);
-    watch(purpose, this::refresh);
+    watch(
+        purpose,
+        () -> {
+          updateCount();
+          refresh();
+        });
     watch(mins, this::refresh);
     watch(answer, this::refresh);
     refresh();
@@ -234,6 +344,8 @@ final class Gate extends Ui {
   LinearLayout strip(LinearLayout p) {
     HorizontalScrollView hsv = add(p, new HorizontalScrollView(c), 10);
     hsv.setHorizontalScrollBarEnabled(false);
+    hsv.setHorizontalFadingEdgeEnabled(true);
+    hsv.setFadingEdgeLength(dp(14));
     LinearLayout line = row();
     hsv.addView(line, new FrameLayout.LayoutParams(-2, -2));
     return line;
@@ -295,7 +407,6 @@ final class Gate extends Ui {
   final Runnable clock = this::refresh;
 
   void refresh() {
-    updateCount();
     boolean one = !purpose.getText().toString().trim().isEmpty(),
         two = one && val(mins) >= 1 && val(mins) <= 1440;
     boolean reveal =
@@ -416,6 +527,8 @@ final class Gate extends Ui {
     lp.setTitle("TimeGuard · 使用确认");
     wm.addView(root, lp);
     attached = true;
+    displayedAt = SystemClock.uptimeMillis();
+    loadToday();
     if (Build.VERSION.SDK_INT >= 33) backRegistration = BackApi.install(root, this::back);
   }
 

@@ -6,9 +6,49 @@ import org.json.*;
 
 /** Stable settings format. Back up preferences and usage, never runtime state or system grants. */
 final class Options {
-  static final String DEFAULT_TAGS = "办事情\n回消息\n随手打开", DEFAULT_MORE = "未完成\n等回复\n再放松";
+  static final String OLD_TAGS = "办事情\n回消息\n随手打开";
+  static final String DEFAULT_TAGS = OLD_TAGS + "\n查资料\n处理工作\n看教程\n联系家人\n发动态\n放松一下",
+      DEFAULT_MORE = "未完成\n等回复\n再放松";
   static final String[] LEVELS = {"简单", "中等", "困难", "自定义"};
-  static final String[] PRESETS = {"0,1,20,3,1", "1,2,100,15,1", "2,11,199,15,2"};
+
+  // Stored IDs are part of the backup format. Never use them as array offsets.
+  static String preset(int id) {
+    switch (id) {
+      case 0:
+        return "0,1,20,3,1";
+      case 1:
+        return "1,2,100,15,1";
+      case 2:
+        return "2,11,199,15,2";
+      default:
+        throw new IllegalArgumentException("未知预设难度");
+    }
+  }
+
+  static String levelName(int id) {
+    switch (id) {
+      case 0:
+        return LEVELS[0];
+      case 1:
+        return LEVELS[1];
+      case 2:
+        return LEVELS[2];
+      case 3:
+        return LEVELS[3];
+      default:
+        throw new IllegalArgumentException("未知口算难度");
+    }
+  }
+
+  // A corrupted local setting must not prevent a gate from appearing.
+  // Imports and writes always use the strict parser below.
+  static int[] displayedMath(String raw) {
+    try {
+      return math(raw);
+    } catch (IllegalArgumentException invalid) {
+      return math(preset(1));
+    }
+  }
 
   static String get(Data d, String key, String id) {
     String def =
@@ -16,7 +56,7 @@ final class Options {
             ? DEFAULT_TAGS
             : key.equals("more")
                 ? DEFAULT_MORE
-                : key.equals("casual") ? "随手打开" : key.equals("quick") ? "3,5,10" : PRESETS[1];
+                : key.equals("casual") ? "随手打开" : key.equals("quick") ? "3,5,10" : preset(1);
     String global = d.str(key, def);
     return global;
   }
@@ -55,12 +95,12 @@ final class Options {
   }
 
   static int[] math(String input) {
+    if (input == null || input.length() > 64) throw new IllegalArgumentException("口算配置无效");
     String[] s = input.split(",", -1);
     if (s.length != 5) throw new IllegalArgumentException("题目配置不完整");
     int[] m = new int[5];
     for (int i = 0; i < 5; i++) m[i] = Integer.parseInt(s[i]);
-    if (m[0] >= 0 && m[0] < 3 && !input.equals(PRESETS[m[0]]))
-      throw new IllegalArgumentException("预设难度参数不一致");
+    if (m[0] != 3 && !input.equals(preset(m[0]))) throw new IllegalArgumentException("预设难度参数不一致");
     if (m[0] < 0
         || m[0] > 3
         || m[1] < 1

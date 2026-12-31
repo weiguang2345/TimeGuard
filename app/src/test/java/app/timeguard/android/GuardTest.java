@@ -200,6 +200,7 @@ public class GuardTest {
   public void teardown() {
     e.reset();
     rows();
+    app.device.worker.shutdownNow();
     app.data.log.worker.shutdown();
     app.data.log.close();
   }
@@ -767,12 +768,13 @@ public class GuardTest {
   }
 
   static class Calls extends Binder {
-    int stops;
+    int stops, queries;
     String target;
     long id;
 
     @Override
     protected boolean onTransact(int code, Parcel p, Parcel answer, int flags) {
+      if (code == TaskSource.QUERY) queries++;
       if (code == TaskSource.STOP) {
         p.enforceInterface(TaskSource.ID);
         assertNotNull(p.readStrongBinder());
@@ -959,5 +961,544 @@ public class GuardTest {
     e.reset();
     rows();
     assertTrue(app.data.log.resumeGrants(82, SystemClock.elapsedRealtime()).isEmpty());
+  }
+
+  @Test
+  public void presetIdsAreNeverArrayOffsets() throws Exception {
+    for (int i = 0; i < 3; i++) {
+      assertEquals(i, Options.math(Options.preset(i))[0]);
+      assertEquals(Options.LEVELS[i], Options.levelName(i));
+    }
+    assertEquals("自定义", Options.levelName(3));
+    for (int x : new int[] {Integer.MIN_VALUE, -1, 4, 999, Integer.MAX_VALUE}) {
+      assertThrows(IllegalArgumentException.class, () -> Options.levelName(x));
+      assertThrows(IllegalArgumentException.class, () -> Options.preset(x));
+    }
+    for (String bad :
+        new String[] {
+          "-1,1,20,3,1",
+          "2147483647,1,20,3,1",
+          "4,1,20,3,1",
+          "1,2,99,15,1",
+          "3,1,0,3,1",
+          "bad",
+          "2147483648,1,20,3,1"
+        }) {
+      assertThrows(IllegalArgumentException.class, () -> Options.math(bad));
+      assertArrayEquals(Options.math(Options.preset(1)), Options.displayedMath(bad));
+      org.json.JSONObject backup =
+          new org.json.JSONObject()
+              .put("version", 2)
+              .put("format", "TimeGuard")
+              .put("defaults", new org.json.JSONObject().put("math", bad))
+              .put("apps", new org.json.JSONArray());
+      assertThrows(
+          IllegalArgumentException.class,
+          () -> Options.parse(backup.toString(), java.util.Collections.emptyMap()));
+    }
+    app.data.p.edit().putString("math", "-1,1,10,3,1").putInt("unlock", 1).apply();
+    attach();
+    emit(pkg);
+    assertNotNull(e.gate.q);
+    assertEquals(1, e.gate.math[0]);
+    main.go(2);
+  }
+
+  private Journal.Row record(String target, String why, int kind, long start, long actual) {
+    Usage u = new Usage(target, why, 5, kind == Journal.EXTEND, why, false, 10000, start);
+    u.leave(10000 + actual);
+    return new Journal.Row(u, app.data, kind);
+  }
+
+  @Test
+  public void todayCountsOnlySuccessfulPlansAndSplitsMidnight() {
+    long start = Journal.midnight(java.time.LocalDate.now()),
+        end = Journal.midnight(java.time.LocalDate.now().plusDays(1));
+    Journal.Today r = new Journal.Today(pkg, start, end);
+    r.include(record(pkg, "跨日", Journal.OPEN, start - 30000, 300000));
+    r.include(record(pkg, "查资料", Journal.OPEN, start + 300000, 40000));
+    r.include(record(pkg, "未完成", Journal.EXTEND, start + 400000, 10000));
+    r.include(record(pkg, "主动放弃", Journal.DECLINE, start + 430000, 0));
+    r.include(record("org.other", "查资料", Journal.OPEN, start + 440000, 20000));
+    r.include(record(pkg, "明天", Journal.OPEN, end, 10000));
+    r.finish();
+    assertEquals(320000, r.used);
+    assertEquals(1, r.opens);
+    assertEquals("查资料", r.top);
+    assertEquals(1, r.reasons.size());
+  }
+
+  @Test
+  public void todaySnapshotChangesWithReasonAndNotWithExtensions() throws Exception {
+    long t = Journal.midnight(java.time.LocalDate.now()) + 3600000;
+    Journal j = app.data.log;
+    j.worker
+        .submit(
+            () ->
+                j.replace(
+                    java.util.Arrays.asList(
+                        record(pkg, "查资料", Journal.OPEN, t, 20000),
+                            record(pkg, "查资料", Journal.OPEN, t + 60000, 25000),
+                        record(pkg, "回消息", Journal.OPEN, t + 130000, 30000),
+                            record(pkg, "没做完", Journal.EXTEND, t + 240000, 5000))))
+        .get(10, java.util.concurrent.TimeUnit.SECONDS);
+    attach();
+    emit(pkg);
+    Gate g = e.gate;
+    rows();
+    advance(5);
+    assertEquals(3, g.today.opens);
+    assertEquals(80000, g.today.used);
+    assertTrue(g.summary.getText().toString().contains("1分20秒"));
+    assertTrue(g.repeat.getText().toString().contains("查资料"));
+    assertTrue(g.repeat.getText().toString().contains("2 次"));
+    text(g.root, "回消息").performClick();
+    assertTrue(g.repeat.getText().toString().contains("1 次"));
+    g.purpose.setText("没做完");
+    assertTrue(g.repeat.getText().toString().contains("0 次"));
+    g.purpose.setText("");
+    assertTrue(g.repeat.getText().toString().contains("查资料"));
+    j.worker
+        .submit(() -> j.replace(java.util.Collections.emptyList()))
+        .get(10, java.util.concurrent.TimeUnit.SECONDS);
+    g.loadToday();
+    rows();
+    advance(1);
+    assertEquals(0, g.today.opens);
+    assertEquals(0, g.today.used);
+  }
+
+  @Test
+  public void quickSwitchCannotPaintPreviousTodayOrEnterRecents() {
+    String other = "org.example.another";
+    app.data.set("apps", other, true);
+    attach();
+    emit(pkg);
+    Gate a = e.gate;
+    emit(other);
+    Gate b = e.gate;
+    rows();
+    advance(1);
+    assertNull(a.today);
+    assertEquals(other, b.today.pkg);
+    assertNull(text(b.root, "多任务"));
+    assertEquals(0, b.today.opens);
+    assertFalse(b.question.equals(a.question));
+    assertNotEquals(a.motif, b.motif);
+    emit(other);
+    assertSame(b, e.gate);
+  }
+
+  @Test
+  public void deckAndHeaderAreStableOnRefresh() {
+    ReflectionPrompt.Deck deck = new ReflectionPrompt.Deck();
+    String q = "", more = "";
+    ReflectionPrompt.Motif last = null;
+    for (int i = 0; i < 100; i++) {
+      String next = deck.question(false), extra = deck.question(true);
+      ReflectionPrompt.Motif icon = deck.motif();
+      assertNotEquals(q, next);
+      assertNotEquals(more, extra);
+      assertNotEquals(last, icon);
+      last = icon;
+      q = next;
+      more = extra;
+    }
+    attach();
+    emit(pkg);
+    Gate g = e.gate;
+    String title = g.question;
+    g.purpose.setText("查资料");
+    g.mins.setText("5");
+    emit(pkg);
+    assertSame(g, e.gate);
+    assertNotNull(text(g.root, title));
+    for (int width : new int[] {960, 1170}) {
+      g.root.measure(
+          View.MeasureSpec.makeMeasureSpec(width, View.MeasureSpec.EXACTLY),
+          View.MeasureSpec.makeMeasureSpec(1800, View.MeasureSpec.EXACTLY));
+      g.root.layout(0, 0, width, 1800);
+      assertTrue(g.home.getHeight() > 0);
+      assertTrue(g.summary.getWidth() > 0);
+    }
+  }
+
+  @Test
+  public void delayedEventBeforeDeadlineCountsOnlyTheLivePart() {
+    begin(1);
+    advance(52000);
+    emit("launcher");
+    advance(7000);
+    long arrived = SystemClock.uptimeMillis();
+    advance(2000);
+    e.event(pkg, arrived, false);
+    assertNull(e.run);
+    assertNotNull(e.gate);
+    assertTrue(e.gate.ext);
+    assertEquals(53000, rows().get(0).used(0, Long.MAX_VALUE));
+  }
+
+  @Test
+  public void duplicateSignalsAreCoalescedAndImmediateReopenIsVerified() {
+    attach();
+    Calls calls = connect();
+    app.data.flag("stopAccepted", true);
+    emit(pkg);
+    for (int i = 0; i < 40; i++) {
+      emit(pkg);
+      app.bridge.query();
+    }
+    assertNotNull(e.gate);
+    advance(2);
+    assertEquals(1, calls.queries);
+    e.gate.home.performClick();
+    e.stopResult(calls.id, pkg, StopPolicy.OK);
+    emit(pkg);
+    assertNull(e.gate);
+    e.event(pkg, SystemClock.uptimeMillis(), true);
+    assertNotNull(e.gate);
+    assertEquals(1, calls.stops);
+    advance(400);
+    assertNotNull(e.gate);
+    assertEquals(1, calls.stops);
+  }
+
+  @Test
+  public void reopenAfterLosingShizukuUsesAccessibility() {
+    attach();
+    Calls calls = connect();
+    app.data.flag("stopAccepted", true);
+    emit(pkg);
+    e.gate.home.performClick();
+    e.stopResult(calls.id, pkg, StopPolicy.OK);
+    app.bridge.lost("test");
+    emit(pkg);
+    assertNotNull(e.gate);
+    assertEquals(1, calls.stops);
+  }
+
+  @Test
+  public void customizedAndEmptyTagsArePreservedOnUpgrade() throws Exception {
+    for (String old : new String[] {Options.OLD_TAGS, "", "自定义用途"}) {
+      app.data.p.edit().putString("tags", old).remove("purposes220").apply();
+      Data upgraded = new Data(app);
+      assertEquals(
+          old.equals(Options.OLD_TAGS) ? Options.DEFAULT_TAGS : old, upgraded.str("tags", "na"));
+      upgraded.log.worker.shutdown();
+      assertTrue(upgraded.log.worker.awaitTermination(10, java.util.concurrent.TimeUnit.SECONDS));
+      upgraded.log.close();
+    }
+  }
+
+  @Test
+  public void tiedReasonsUseNewestAndRecheckAfterWrite() throws Exception {
+    long at = Journal.midnight(java.time.LocalDate.now()) + 500000;
+    Journal j = app.data.log;
+    j.worker
+        .submit(
+            () ->
+                j.replace(
+                    java.util.Arrays.asList(
+                        record(pkg, "资料", Journal.OPEN, at, 30000),
+                        record(pkg, "消息", Journal.OPEN, at + 60000, 50000))))
+        .get(10, java.util.concurrent.TimeUnit.SECONDS);
+    attach();
+    emit(pkg);
+    Gate g = e.gate;
+    rows();
+    advance(2);
+    assertEquals("消息", g.today.top);
+    Usage u = new Usage(pkg, "资料", 1, false, "资料", false, 0, at + 200000);
+    u.leave(35000);
+    j.save(u, Journal.OPEN);
+    g.loadToday();
+    rows();
+    advance(1);
+    assertEquals("资料", g.today.top);
+    assertEquals(3, g.today.opens);
+    assertEquals(115000, g.today.used);
+  }
+
+  @Test
+  public void visitTransitionsAndReplay() {
+    java.time.LocalDate day = java.time.LocalDate.of(2026, 1, 4);
+    long t = Journal.midnight(day) + 300000;
+    DeviceUsage.Stream s = new DeviceUsage.Stream(java.util.Collections.singleton(pkg));
+    s.event(1, pkg, t);
+    s.event(1, pkg, t + 200);
+    s.event(2, pkg, t + 1000);
+    s.event(1, pkg, t + 1200);
+    assertEquals(0, s.snapshot(t + 2000).previous(pkg));
+    for (int i = 0; i < 2; i++) {
+      DeviceUsage.Stream copy = s.fork();
+      copy.event(1, "other.app", t + 4200);
+      copy.event(1, pkg, t + 4500);
+      copy.event(2, pkg, t + 6500);
+      DeviceUsage.Report r = copy.snapshot(t + 9000);
+      assertEquals(2, r.get(day, pkg).visits);
+      assertEquals(6000, r.get(day, pkg).used);
+      assertEquals(t + 6500, r.previous(pkg));
+      assertNull(r.get(day, "other.app"));
+    }
+    assertEquals(1, s.snapshot(t + 2000).get(day, pkg).visits);
+  }
+
+  @Test
+  public void midnightScreenAndLock() {
+    java.time.LocalDate day = java.time.LocalDate.of(2026, 1, 4);
+    long t = Journal.midnight(day);
+    DeviceUsage.Stream s = new DeviceUsage.Stream(java.util.Collections.singleton(pkg));
+    s.event(1, pkg, t - 30000);
+    s.event(android.app.usage.UsageEvents.Event.SCREEN_NON_INTERACTIVE, "android", t + 270000);
+    s.event(1, pkg, t + 280000);
+    s.event(android.app.usage.UsageEvents.Event.KEYGUARD_SHOWN, "android", t + 285000);
+    s.event(android.app.usage.UsageEvents.Event.SCREEN_INTERACTIVE, "android", t + 290000);
+    s.event(1, pkg, t + 291000);
+    DeviceUsage.Report r = s.snapshot(t + 300000);
+    assertEquals(30000, r.get(day.minusDays(1), pkg).used);
+    assertEquals(270000, r.get(day, pkg).used);
+    assertEquals(1, r.get(day.minusDays(1), pkg).visits);
+    assertEquals(0, r.get(day, pkg).visits);
+    s.event(android.app.usage.UsageEvents.Event.KEYGUARD_HIDDEN, "android", t + 300000);
+    s.event(1, pkg, t + 301000);
+    assertEquals(271000, s.snapshot(t + 302000).get(day, pkg).used);
+  }
+
+  @Test
+  public void replaceOnlyCoveredDays() {
+    java.time.LocalDate day = java.time.LocalDate.of(2026, 1, 4);
+    long t = Journal.midnight(day);
+    DeviceUsage.Report r = new DeviceUsage.Report();
+    DeviceUsage.bucket(r, pkg, t - 10000, t + 25000, 35000, day.minusDays(1), day);
+    assertNull(r.get(day.minusDays(1), pkg));
+    DeviceUsage.Metric a = r.at(day, pkg);
+    a.visits = 3;
+    a.hasEvents = true;
+    a.used = 15000;
+    DeviceUsage.bucket(r, pkg, t, t + 90000, 30000, day, day);
+    DeviceUsage.bucket(r, "other.pkg", t, t + 90000, 11000, day, day);
+    Records.Stats stats = new Records.Stats(day, 7);
+    stats.add(record(pkg, "查资料", Journal.OPEN, t - 120000, 50000));
+    stats.add(record(pkg, "查资料", Journal.OPEN, t + 1000, 15000));
+    java.util.Map<String, String> managed = new java.util.HashMap<>();
+    managed.put(pkg, "示例");
+    managed.put("other.pkg", "其他");
+    stats.merge(r, managed);
+    assertEquals(91000, stats.total);
+    assertEquals(41000, stats.daily[6]);
+    assertEquals(80000L, stats.apps.get(pkg).longValue());
+    assertEquals(4, stats.visits);
+    assertTrue(stats.estimated);
+    assertEquals(2, stats.opened);
+    assertEquals("系统 + 本地", stats.origin());
+  }
+
+  @Test
+  public void firstExpiryEndAndReturn() {
+    begin(1);
+    advance(10000);
+    emit("org.launcher");
+    advance(4000);
+    emit(pkg);
+    advance(46000);
+    assertTrue(e.gate.ext);
+    e.gate.home.performClick();
+    Journal.Row row = rows().get(0);
+    assertTrue(row.endedAt > 0);
+    assertEquals(2, row.visits(0, Long.MAX_VALUE));
+    assertEquals(56000, row.used(0, Long.MAX_VALUE));
+    assertEquals(1, rows().size());
+  }
+
+  @Test
+  public void extensionIsNotAnotherUnlockOrOnTimeEnd() {
+    begin(1);
+    advance(60000);
+    enter(1);
+    advance(60000);
+    e.gate.home.performClick();
+    Records.Stats s = new Records.Stats(java.time.LocalDate.now(), 7);
+    for (Journal.Row r : rows()) {
+      assertEquals(0, r.endedAt);
+      s.add(r);
+    }
+    assertEquals(1, s.opened);
+    assertEquals(1, s.ext);
+    assertEquals(1, s.visits);
+  }
+
+  @Test
+  public void reflectionAndOpenCounts() {
+    assertEquals(6, ReflectionPrompt.Deck.basedOn(1800000, 8, 299999, 2, 3, 4).size());
+    assertTrue(ReflectionPrompt.Deck.basedOn(1799999, 7, 300000, 1, 2, 5).isEmpty());
+    assertEquals("", Gate.ago(500, 501));
+    assertEquals("2 分钟前", Gate.ago(120500, 500));
+    attach();
+    emit(pkg);
+    Gate g = e.gate;
+    rows();
+    advance(1);
+    assertNotNull(g.today);
+    g.purpose.setText("查路线");
+    String question = g.headline.getText().toString();
+    DeviceUsage.Report r = new DeviceUsage.Report();
+    DeviceUsage.Metric m = r.at(DeviceUsage.date(g.today.from), pkg);
+    m.visits = 11;
+    m.hasEvents = true;
+    m.used = 2400000;
+    m.lastExit = System.currentTimeMillis() - 120000;
+    g.showUsage(g.today, r, true);
+    assertEquals("打开 11 次   解锁 0 次", g.counts.getText().toString());
+    assertTrue(g.summary.getText().toString().contains("系统"));
+    assertEquals(question, g.headline.getText().toString());
+    g.showUsage(g.today, null, true);
+    assertTrue(g.summary.getText().toString().contains("本地"));
+  }
+
+  private DeviceUsage.Report queryDay(java.time.LocalDate day) throws Exception {
+    java.util.concurrent.atomic.AtomicReference<DeviceUsage.Report> r =
+        new java.util.concurrent.atomic.AtomicReference<>();
+    java.util.concurrent.atomic.AtomicBoolean done =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    app.device.query(
+        day,
+        1,
+        false,
+        x -> {
+          r.set(x);
+          done.set(true);
+        });
+    app.device.worker.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+    advance(1);
+    assertTrue(done.get());
+    return r.get();
+  }
+
+  @Test
+  public void optionalSystemReadRevokeAndErase() throws Exception {
+    assertFalse(app.device.enabled());
+    java.time.LocalDate day = java.time.LocalDate.now().minusDays(1);
+    long t = Journal.midnight(day) + 3600000;
+    org.robolectric.shadows.ShadowAppOpsManager ops =
+        org.robolectric.shadow.api.Shadow.extract(
+            app.getSystemService(android.app.AppOpsManager.class));
+    String op = android.app.AppOpsManager.OPSTR_GET_USAGE_STATS;
+    ops.setMode(
+        op,
+        android.os.Process.myUid(),
+        app.getPackageName(),
+        android.app.AppOpsManager.MODE_ALLOWED);
+    assertTrue(app.device.permitted());
+    assertNull(queryDay(day));
+    org.robolectric.shadows.ShadowUsageStatsManager mgr =
+        org.robolectric.shadow.api.Shadow.extract(
+            app.getSystemService(android.app.usage.UsageStatsManager.class));
+    mgr.addEvent(pkg, t, 1);
+    mgr.addEvent(pkg, t + 20000, 2);
+    mgr.addUsageStats(
+        android.app.usage.UsageStatsManager.INTERVAL_DAILY,
+        org.robolectric.shadows.ShadowUsageStatsManager.UsageStatsBuilder.newBuilder()
+            .setPackageName(pkg)
+            .setFirstTimeStamp(t)
+            .setLastTimeStamp(t + 40000)
+            .setTotalTimeInForeground(30000)
+            .build());
+    app.device.configure(true);
+    DeviceUsage.Report r = queryDay(day);
+    assertNotNull(r);
+    assertNotNull(r.get(day, pkg));
+    assertEquals(30000, r.get(day, pkg).used);
+    assertEquals(1, r.get(day, pkg).visits);
+    assertEquals(1, queryDay(day).get(day, pkg).visits);
+    assertFalse(app.getSharedPreferences("usage_days", 0).getAll().isEmpty());
+    ops.setMode(
+        op,
+        android.os.Process.myUid(),
+        app.getPackageName(),
+        android.app.AppOpsManager.MODE_IGNORED);
+    assertNull(queryDay(day));
+    app.device.configure(false);
+    assertNull(queryDay(day));
+    assertTrue(app.getSharedPreferences("usage_days", 0).getAll().isEmpty());
+  }
+
+  @Test
+  public void removingOneAppPreservesOtherSummaries() throws Exception {
+    android.content.SharedPreferences db = app.getSharedPreferences("usage_days", 0);
+    db.edit()
+        .putString("day", new org.json.JSONObject().put(pkg, 1).put("other", 2).toString())
+        .putString("older", new org.json.JSONObject().put(pkg, 1).toString())
+        .apply();
+    app.device.configure(true);
+    assertFalse(Options.dump(app.data).has(DeviceUsage.KEY));
+    app.device.forget(pkg);
+    app.device.worker.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+    assertFalse(db.contains("older"));
+    assertEquals(2, new org.json.JSONObject(db.getString("day", "")).getInt("other"));
+    assertFalse(new org.json.JSONObject(db.getString("day", "")).has(pkg));
+  }
+
+  @Test
+  public void slowStatsNeverDelayGateOrReplaceNewerRequest() throws Exception {
+    app.device.configure(true);
+    java.util.concurrent.CountDownLatch hold = new java.util.concurrent.CountDownLatch(1);
+    app.device.worker.submit(
+        () -> {
+          hold.await(8, java.util.concurrent.TimeUnit.SECONDS);
+          return null;
+        });
+    try {
+      attach();
+      emit(pkg);
+      assertTrue(e.gate.attached);
+      rows();
+      advance(1);
+      assertTrue(e.gate.summary.getText().toString().contains("本地"));
+      java.util.List<Integer> calls = new java.util.ArrayList<>();
+      app.device.query(java.time.LocalDate.now(), 1, false, r -> calls.add(1));
+      app.device.query(
+          java.time.LocalDate.now(),
+          1,
+          false,
+          r -> {
+            assertNull(r);
+            calls.add(2);
+          });
+      app.device.configure(false);
+      hold.countDown();
+      app.device.worker.submit(() -> {}).get(10, java.util.concurrent.TimeUnit.SECONDS);
+      advance(1);
+      assertEquals(java.util.Collections.singletonList(2), calls);
+      assertTrue(e.gate.attached);
+    } finally {
+      hold.countDown();
+    }
+  }
+
+  @Test
+  public void repeatedReadReconcilesDelayedEvents() throws Exception {
+    org.robolectric.shadows.ShadowAppOpsManager ops =
+        org.robolectric.shadow.api.Shadow.extract(
+            app.getSystemService(android.app.AppOpsManager.class));
+    ops.setMode(
+        android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+        android.os.Process.myUid(),
+        app.getPackageName(),
+        android.app.AppOpsManager.MODE_ALLOWED);
+    app.device.configure(true);
+    org.robolectric.shadows.ShadowUsageStatsManager mgr =
+        org.robolectric.shadow.api.Shadow.extract(
+            app.getSystemService(android.app.usage.UsageStatsManager.class));
+    long now = System.currentTimeMillis();
+    java.time.LocalDate day = DeviceUsage.date(now);
+    if (DeviceUsage.date(now - 12000).equals(day)) {
+      mgr.addEvent(pkg, now - 10000, 1);
+      assertTrue(queryDay(day).get(day, pkg).used >= 10000);
+      mgr.addEvent(pkg, now - 1500, 2);
+      DeviceUsage.Metric m = queryDay(day).get(day, pkg);
+      assertEquals(8500, m.used);
+      assertEquals(1, m.visits);
+      assertEquals(8500, queryDay(day).get(day, pkg).used);
+    }
   }
 }
