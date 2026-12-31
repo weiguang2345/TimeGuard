@@ -9,7 +9,7 @@ final class Usage {
   final int minutes;
   final boolean extension, skipped;
   final long wall, started, deadline;
-  long away = -1, since, stamp, total;
+  long away = -1, since, stamp, total, endedAt;
   final List<long[]> pieces = new ArrayList<>();
 
   Usage(

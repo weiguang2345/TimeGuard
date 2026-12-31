@@ -15,7 +15,7 @@ final class Journal extends SQLiteOpenHelper {
 
   static final class Row {
     String id, pkg, name, why;
-    long at;
+    long at, endedAt;
     int min, kind;
     boolean skipped, legacy, casual;
     long[][] spans;
@@ -26,6 +26,7 @@ final class Journal extends SQLiteOpenHelper {
       name = data.label(pkg);
       why = u.why;
       at = u.wall;
+      endedAt = u.endedAt;
       kind = type;
       casual = type == OPEN && u.why.equals(Options.get(data, "casual", ""));
       min = type == DECLINE ? 0 : u.minutes;
@@ -42,6 +43,8 @@ final class Journal extends SQLiteOpenHelper {
       at = o.getLong("at");
       min = o.getInt("min");
       kind = o.getInt("kind");
+      endedAt = o.optLong("endedAt");
+      if (kind != OPEN || endedAt < at || endedAt > 32503680000000L) endedAt = 0;
       skipped = o.optBoolean("skip");
       legacy = o.optBoolean("legacy");
       casual = o.optBoolean("casual");
@@ -80,6 +83,7 @@ final class Journal extends SQLiteOpenHelper {
           .put("name", name)
           .put("why", why)
           .put("at", at)
+          .put("endedAt", endedAt)
           .put("min", min)
           .put("kind", kind)
           .put("skip", skipped)
@@ -99,9 +103,17 @@ final class Journal extends SQLiteOpenHelper {
     }
 
     long last() {
-      long r = at;
+      long r = Math.max(at, endedAt);
       for (long[] p : spans) r = Math.max(r, p[1]);
       return r;
+    }
+
+    // A new plan or a decline represents one local entry. A continuation
+    // after a gap is another visit, but granting extra time in place is not.
+    int visits(long from, long to) {
+      int count = kind != EXTEND && at >= from && at < to ? 1 : 0;
+      for (int i = 1; i < spans.length; i++) if (spans[i][0] >= from && spans[i][0] < to) count++;
+      return count;
     }
 
     long used(long from, long to) {
@@ -284,7 +296,8 @@ final class Journal extends SQLiteOpenHelper {
     ed.apply();
   }
 
-  static void write(SQLiteDatabase db, Row row) {
+  private void write(SQLiteDatabase db, Row row) {
+    cached = null;
     ContentValues v = new ContentValues();
     v.put("uid", row.id);
     v.put("start", row.first());
@@ -318,6 +331,7 @@ final class Journal extends SQLiteOpenHelper {
   }
 
   void replace(List<Row> list) {
+    cached = null;
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
@@ -334,16 +348,102 @@ final class Journal extends SQLiteOpenHelper {
     return day.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli();
   }
 
-  void repeat(String pkg, java.util.function.Consumer<Map<String, Integer>> callback) {
+  static final class Today {
+    final long from, end;
+    final String pkg;
+    long used, lastExit;
+    int opens, visits, extensions;
+    String top = "";
+    // Rows arrive newest first. The most recent reason wins ties.
+    final Map<String, Integer> reasons = new LinkedHashMap<>();
+
+    Today(String pkg, long from, long end) {
+      this.pkg = pkg;
+      this.from = from;
+      this.end = end;
+    }
+
+    void include(Row r) {
+      if (!pkg.equals(r.pkg)) return;
+      visits += r.visits(from, end);
+      if (r.kind == DECLINE) return;
+      if (r.at >= from && r.at < end && r.kind == EXTEND) extensions++;
+      for (long[] span : r.spans) if (span[1] <= end) lastExit = Math.max(lastExit, span[1]);
+      used += r.used(from, end);
+      if (r.kind != OPEN || r.at < from || r.at >= end) return;
+      opens++;
+      String label = r.why.trim();
+      if (!label.isEmpty()) reasons.put(label, reasons.getOrDefault(label, 0) + 1);
+    }
+
+    void finish() {
+      int best = 0;
+      for (Map.Entry<String, Integer> entry : reasons.entrySet()) {
+        if (entry.getValue() > best) {
+          top = entry.getKey();
+          best = entry.getValue();
+        }
+      }
+    }
+  }
+
+  // Only the serialized journal worker accesses the single cached snapshot.
+  // A grant, checkpoint, import or local date change invalidates it.
+  private Today cached;
+
+  Today summarize(String pkg, LocalDate day) {
+    long from = midnight(day), end = midnight(day.plusDays(1));
+    if (cached != null && cached.pkg.equals(pkg) && cached.from == from && cached.end == end)
+      return cached;
+    Today result = new Today(pkg, from, end);
+    try (Cursor c =
+        getReadableDatabase()
+            .rawQuery(
+                "SELECT payload FROM entries WHERE start < ? AND finish >= ? ORDER BY start DESC,"
+                    + " rowid DESC",
+                new String[] {"" + end, "" + from})) {
+      while (c.moveToNext()) {
+        JSONObject row = new JSONObject(c.getString(0));
+        if (pkg.equals(row.optString("pkg"))) result.include(new Row(row));
+      }
+    } catch (JSONException ex) {
+      throw new IllegalStateException(ex);
+    }
+    if (result.lastExit == 0) {
+      // Indexed newest-first lookup, only when there was no use today.
+      try (Cursor c =
+          getReadableDatabase()
+              .rawQuery(
+                  "SELECT payload FROM entries WHERE finish < ? ORDER BY finish DESC LIMIT 128",
+                  new String[] {"" + from})) {
+        while (c.moveToNext()) {
+          JSONObject o = new JSONObject(c.getString(0));
+          if (!pkg.equals(o.optString("pkg"))) continue;
+          Row previous = new Row(o);
+          if (previous.spans.length > 0) {
+            result.lastExit = previous.finish();
+            break;
+          }
+        }
+      } catch (JSONException ignored) {
+      }
+    }
+    result.finish();
+    cached = result;
+    return result;
+  }
+
+  void today(String pkg, java.util.function.Consumer<Today> callback) {
     run(
         () -> {
-          LocalDate now = LocalDate.now();
-          long from = midnight(now), end = midnight(now.plusDays(1));
-          Map<String, Integer> counts = new HashMap<>();
-          for (Row r : read(from, end))
-            if (r.at >= from && r.pkg.equals(pkg) && r.kind == OPEN)
-              counts.put(r.why, counts.getOrDefault(r.why, 0) + 1);
-          ui.post(() -> callback.accept(counts));
+          Today snapshot;
+          try {
+            snapshot = summarize(pkg, LocalDate.now());
+          } catch (RuntimeException unavailable) {
+            ui.post(() -> callback.accept(null));
+            return;
+          }
+          ui.post(() -> callback.accept(snapshot));
         });
   }
 }

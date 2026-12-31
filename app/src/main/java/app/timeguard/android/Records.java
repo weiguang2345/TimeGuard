@@ -8,6 +8,7 @@ import app.timeguard.android.Journal.Row;
 import java.time.*;
 import java.time.format.DateTimeFormatter;
 import java.util.*;
+import java.util.function.Consumer;
 
 final class Records {
   final Main m;
@@ -35,7 +36,10 @@ final class Records {
   }
 
   static class Stats {
-    int days, opened, ext, declined, casual;
+    int days, opened, ext, declined, casual, visits, ended;
+    boolean system, mixed, estimated;
+    final Map<String, long[]> localMs = new HashMap<>();
+    final Map<String, int[]> localVisits = new HashMap<>();
     long total;
     LocalDate start;
     long[] edge, daily;
@@ -57,9 +61,16 @@ final class Records {
 
     void add(Row row) {
       long used = row.used(edge[0], edge[days]);
+      if (row.endedAt >= edge[0] && row.endedAt < edge[days]) ended++;
       boolean starts = row.at >= edge[0] && row.at < edge[days];
       if (!starts && used == 0) return;
       entries.add(row);
+      int[] hits = localVisits.computeIfAbsent(row.pkg, k -> new int[days]);
+      for (int i = 0; i < days; i++) {
+        int n = row.visits(edge[i], edge[i + 1]);
+        hits[i] += n;
+        visits += n;
+      }
       if (starts) {
         if (row.kind == Journal.DECLINE) declined++;
         else {
@@ -73,6 +84,7 @@ final class Records {
         }
       }
       if (row.kind == Journal.DECLINE) return;
+      long[] perApp = localMs.computeIfAbsent(row.pkg, k -> new long[days]);
       total += used;
       apps.put(row.pkg, apps.getOrDefault(row.pkg, 0L) + used);
       labels.put(row.pkg, row.name);
@@ -81,6 +93,7 @@ final class Records {
           long t = Usage.overlap(p[0], p[1], edge[i], edge[i + 1]);
           if (t == 0) continue;
           daily[i] += t;
+          perApp[i] += t;
           float len = edge[i + 1] - edge[i];
           if (days <= 7)
             strips
@@ -91,6 +104,43 @@ final class Records {
                       Math.min(p[1] - edge[i], edge[i + 1] - edge[i]) / len
                     });
         }
+    }
+
+    // Replace one app/day at a time. Neither add two sources for one day,
+    // nor assign system-wide usage to any specific intention.
+    void merge(DeviceUsage.Report report, Map<String, String> managed) {
+      Set<String> all = new HashSet<>(localVisits.keySet());
+      all.addAll(managed.keySet());
+      visits = 0;
+      for (String pkg : all) {
+        int[] counts = localVisits.get(pkg);
+        long[] times = localMs.get(pkg);
+        for (int i = 0; i < days; i++) {
+          long local = times == null ? 0 : times[i];
+          int n = counts == null ? 0 : counts[i];
+          DeviceUsage.Metric metric =
+              report == null || !managed.containsKey(pkg)
+                  ? null
+                  : report.get(start.plusDays(i), pkg);
+          if (metric != null && (metric.used > 0 || local == 0)) {
+            long diff = metric.used - local;
+            daily[i] += diff;
+            total += diff;
+            system = true;
+            apps.put(pkg, apps.getOrDefault(pkg, 0L) + diff);
+            labels.put(pkg, managed.get(pkg));
+          } else if (local > 0) mixed = true;
+          if (metric != null && metric.hasEvents) visits += metric.visits;
+          else {
+            visits += n;
+            if (n > 0 || local > 0 || metric != null) estimated = true;
+          }
+        }
+      }
+    }
+
+    String origin() {
+      return system ? (mixed ? "系统 + 本地" : "系统时长") : "本地时长";
     }
   }
 
@@ -190,6 +240,7 @@ final class Records {
                                 () -> {
                                   int removed =
                                       j.getWritableDatabase().delete("entries", where, args);
+                                  m.a.device.invalidate(true);
                                   j.ui.post(() -> m.a.toast("已清理 " + removed + " 条记录"));
                                 }))
                     .show();
@@ -256,7 +307,23 @@ final class Records {
           j.ui.post(
               () -> {
                 if (m.isDestroyed() || m.page != 0 || m.u != u) return;
-                draw(slot, stats);
+                Map<String, String> managed = new LinkedHashMap<>();
+                for (String pkg : m.d.list("apps")) {
+                  String label = m.d.label(pkg);
+                  if ((label + " " + pkg).toLowerCase(Locale.ROOT).contains(name))
+                    managed.put(pkg, label);
+                }
+                Consumer<DeviceUsage.Report> display =
+                    report -> {
+                      if (m.isDestroyed() || m.page != 0 || m.u != u) return;
+                      stats.merge(report, managed);
+                      slot.removeAllViews();
+                      draw(slot, stats);
+                    };
+                if (why.isEmpty() && m.a.device.enabled() && !managed.isEmpty()) {
+                  u.add(slot, u.sub("正在汇总使用记录…"), 18);
+                  m.a.device.query(stats.start, count, false, display);
+                } else display.accept(null);
               });
         });
   }
@@ -264,8 +331,8 @@ final class Records {
   void draw(LinearLayout slot, Stats s) {
     Ui u = m.u;
     LinearLayout numbers = u.add(slot, u.row(), 20);
-    String[] labels = {"实际时长", "打开", "加时", "放弃"};
-    String[] vals = {clock(s.total), "" + s.opened, "" + s.ext, "" + s.declined};
+    String[] labels = {s.origin(), s.estimated ? "打开（估）" : "打开", "解锁", "加时"};
+    String[] vals = {clock(s.total), "" + s.visits, "" + s.opened, "" + s.ext};
     for (int i = 0; i < 4; i++) {
       LinearLayout c = u.flex(numbers, u.col(), i == 0 ? 0 : 4);
       if (i == 0) ((LinearLayout.LayoutParams) c.getLayoutParams()).weight = 1.85f;
@@ -277,6 +344,38 @@ final class Records {
       num.setHeight(u.dp(34));
       num.setGravity(Gravity.CENTER_VERTICAL);
     }
+    if (s.days == 1) {
+      LinearLayout progress = u.add(slot, u.col(), 12);
+      progress.setBackground(u.box(u.card, 14));
+      u.pad(progress, 14, 12);
+      u.add(progress, u.tag(follow ? "今日自律" : "当日自律"), 0);
+      u.add(
+          progress,
+          u.text(
+              "主动放弃 "
+                  + s.declined
+                  + " 次   ·   随手打开 "
+                  + s.casual
+                  + " 次   ·   按计划结束 "
+                  + s.ended
+                  + " 次",
+              13,
+              u.ink,
+              false),
+          6);
+      u.tap(
+          progress,
+          () ->
+              new AlertDialog.Builder(m)
+                  .setTitle("统计说明")
+                  .setMessage(
+                      "打开按应用进入前台估算，同一应用切换页面会合并。解锁只统计新计划。加时和有效期内返回不增加解锁次数。\n\n"
+                          + "主动放弃统计开始前点「我不用了」的次数。随手打开来自指定用途。按计划结束统计首次到期时主动选择结束且没有加时的次数。\n\n"
+                          + "系统用量可能包含确认前台时间。时间轴、理由和计划明细只使用 TimeGuard 本地记录。")
+                  .setPositiveButton("知道了", null)
+                  .show());
+    }
+    if (s.system && s.days != 30) u.add(slot, u.sub("下方时间轴仅显示已放行的前台片段"), 11);
     if (s.days > 1) u.add(slot, u.sub("最近 " + s.days + " 天    " + s.start + "  —  " + date), 15);
     Chart chart = new Chart(u, s);
     u.add(slot, chart, 13).getLayoutParams().height =
@@ -310,7 +409,12 @@ final class Records {
             }
           });
     }
+    if (s.days > 1 || s.entries.isEmpty() && s.total > 0) ranking(slot, s, true);
     if (s.entries.isEmpty()) {
+      if (s.total > 0) {
+        u.add(slot, u.sub("此期间没有本地计划记录"), 15);
+        return;
+      }
       u.add(slot, u.title(filtered() ? "没有符合条件的记录" : "还没有使用记录"), 26);
       if (!filtered() && m.d.list("apps").isEmpty()) {
         u.add(slot, u.sub("先选择想要管理的应用。下一次打开它时，写下理由，选好时长。"), 10);
@@ -319,7 +423,7 @@ final class Records {
       return;
     }
     if (s.days > 1) ranking(slot, s, false);
-    if (s.days > 1) ranking(slot, s, true);
+
     if (s.days > 1) u.add(slot, u.title("使用记录"), 25);
     int shownNow = 0;
     for (Row r : s.entries) {
@@ -371,7 +475,7 @@ final class Records {
               }),
           12);
     if (s.days == 1) ranking(slot, s, true);
-    if (s.opened > 0)
+    if (s.days > 1 && s.opened > 0)
       u.add(
           slot,
           u.sub("随手打开 " + s.casual + " 次 · 占 " + Math.round(s.casual * 100f / s.opened) + "%"),

@@ -286,6 +286,10 @@ public final class Main extends Activity {
                 .putString("label:" + i.id, i.name)
                 .apply();
             a.engine.invalidate(i.id);
+            if (a.device.enabled()) {
+              if (on) a.device.invalidate(false);
+              else a.device.forget(i.id);
+            }
             managedCount.setText("已管理 " + apps.size() + " 个应用");
           });
     }
@@ -544,6 +548,21 @@ public final class Main extends Activity {
         on -> {
           d.p.edit().putBoolean("stopEnabled", on).remove("stopAccepted").apply();
         });
+    heading("使用统计");
+    LinearLayout usage = panel();
+    boolean enabled = a.device.enabled(), granted = a.device.permitted();
+    u.toggle(
+        usage,
+        "使用 Android 系统统计",
+        "仅汇总受管应用的时长和打开次数。历史摘要最多保留 30 天，关闭后清除。授权与否不影响拦截。",
+        enabled,
+        on -> {
+          a.device.configure(on);
+          render(true);
+          if (on && !a.device.permitted()) usageAccess();
+        });
+    if (enabled || granted)
+      arrow(usage, "使用情况访问权限", granted ? "已授权 · 前往管理" : "未授权 · 当前使用本地记录", this::usageAccess);
     heading("本机数据");
     LinearLayout backup = panel();
     arrow(backup, "导出备份", "应用名单、全局配置和使用记录 · 明文 JSON", () -> Backup.exportFile(this));
@@ -566,7 +585,7 @@ public final class Main extends Activity {
           d.flag("hide", on);
           recent();
         });
-    u.add(body, u.sub("TimeGuard  2.1.1   ·   完全离线"), 20);
+    u.add(body, u.sub("TimeGuard  2.3.0   ·   完全离线"), 20);
   }
 
   void choose(String title, String key, String[] opts) {
@@ -601,6 +620,16 @@ public final class Main extends Activity {
       startActivity(i);
     } catch (Exception ex) {
       a.toast("此系统没有对应入口，请进入系统设置手动开启");
+    }
+  }
+
+  void usageAccess() {
+    try {
+      startActivity(
+          new Intent(
+              Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:" + getPackageName())));
+    } catch (RuntimeException unsupported) {
+      open(new Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS));
     }
   }
 
