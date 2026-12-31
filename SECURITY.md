@@ -34,11 +34,15 @@
 ## 发布与签名安全
 
 - 正式签名私钥保存在维护者的离线备份及 GitHub Actions Secrets 中，**不在 GitHub 仓库源码、Release 附件或 Issue 中**。普通 CI 只生成一次性测试证书，不接触正式私钥；只有 `release.yml` 在推送 `v*` 标签或手动触发时读取正式密钥，构建结束后立即删除临时密钥文件。
-- 正式版本使用同一张证书签名。可在安装前用 `apksigner verify --print-certs TimeGuard-v2.1.1.apk` 核对证书 SHA-256 摘要：
+- 正式版本使用同一张证书签名。可在安装前用 `apksigner verify --print-certs TimeGuard-v2.3.0.apk` 核对证书 SHA-256 摘要：
 
   `8058d6acf55a6fcbb15085a6a6cd1f7c6896138109274d848c58937ebfe32168`
 
-- Release 附件提供 `SHA256SUMS`。`TimeGuard-v2.1.1.apk`（115,458 字节）的 SHA-256 为：
+- Release 附件提供 `SHA256SUMS`。`TimeGuard-v2.3.0.apk`（131,842 字节）的 SHA-256 为：
+
+  `6bd98a72d11253e27c4c67ece2177c870fb71d898a406bd878506a5aeaa76410`
+
+- `TimeGuard-v2.1.1.apk`（115,458 字节）的 SHA-256 为：
 
   `083924cd533c26ee942892e898164e0b3e8873ab3223fc3bc78356ef90d8d52e`
 
