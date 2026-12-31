@@ -13,7 +13,9 @@
 - Linux SDK 35 环境下执行 `bash build-local.sh` 和 `bash verify-apk.sh` 可检查包结构、版本、权限与类清单。开发证书只用于测试。
 - 新版本需同步调整 app/build.gradle、build-local.sh、verify-apk.sh、README、PRIVACY.md 及更新说明中的版本。更改 Shizuku 服务逻辑时检查 Bridge 中的 UserService 版本。涉及数据库变动时补升级测试。
 
-GitHub Actions 仅创建一次性测试证书，工作流不接触正式私钥，也不上传安装包；失败时只保留脱敏的测试报告。仅使用维护者签名并校验过的 APK 做正式升级。Dependabot 配置检查 Gradle 声明及 Actions 引用，app/libs 下本地 JAR 的来源、版本和许可证需人工核对。
+- `android-ci.yml` 仅创建一次性测试证书，不接触正式私钥，也不上传安装包；失败时只保留脱敏的测试报告。
+- `release.yml` 只在推送 `v*` 标签或手动触发时运行，从 GitHub Actions Secrets 读取正式签名密钥，测试与 APK 校验通过后发布 Release；密钥不得写入源码、日志或 PR。
+- Dependabot 配置检查 Gradle 声明及 Actions 引用，app/libs 下本地 JAR 的来源、版本和许可证需人工核对。
 
 ## 反馈
 

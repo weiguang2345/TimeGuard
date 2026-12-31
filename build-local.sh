@@ -12,7 +12,7 @@ rm -rf "$out"
 mkdir -p "$out"/{gen,classes,dex}
 sed 's/<manifest /<manifest package="app.timeguard.android" /' "$src/AndroidManifest.xml" > "$out/AndroidManifest.xml"
 "$bt/aapt2" compile --dir "$src/res" -o "$out/resources.zip"
-"$bt/aapt2" link -I "$jar" --manifest "$out/AndroidManifest.xml" --java "$out/gen" --min-sdk-version 26 --target-sdk-version 35 --version-code 200 --version-name 2.0.0 -o "$out/base.apk" "$out/resources.zip"
+"$bt/aapt2" link -I "$jar" --manifest "$out/AndroidManifest.xml" --java "$out/gen" --min-sdk-version 26 --target-sdk-version 35 --version-code 211 --version-name 2.1.1 -o "$out/base.apk" "$out/resources.zip"
 find "$src/java" "$out/gen" -name '*.java' > "$out/files"
 java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 8 -Xlint:-options -bootclasspath "$jar" -cp "$bt/core-lambda-stubs.jar:app/libs/api.jar:app/libs/aidl.jar:app/libs/provider.jar:app/libs/shared.jar:app/libs/annotation.jar" -d "$out/classes" @"$out/files"
 (cd "$out/classes"; zip -qr ../app.jar .)
@@ -20,12 +20,14 @@ java -m jdk.compiler/com.sun.tools.javac.Main -encoding UTF-8 -source 8 -target 
 (cd "$out/dex"; zip -q ../base.apk classes*.dex)
 "$bt/zipalign" -f 4 "$out/base.apk" "$out/aligned.apk"
 ks=${TG_KEYSTORE:-$HOME/.android/timeguard-local.jks}
+alias=${TG_ALIAS:-timeguard}
 mkdir -p "$(dirname "$ks")"
 export TG_PASS=${TG_PASS:-android}
+export TG_KEY_PASS=${TG_KEY_PASS:-$TG_PASS}
 if [ ! -f "$ks" ]; then
- keytool -genkeypair -alias timeguard -storetype PKCS12 -keyalg RSA -keysize 3072 -validity 10000 -keystore "$ks" -storepass:env TG_PASS -dname "CN=TimeGuard Local"
+ keytool -genkeypair -alias "$alias" -storetype PKCS12 -keyalg RSA -keysize 3072 -validity 10000 -keystore "$ks" -storepass:env TG_PASS -dname "CN=TimeGuard Local"
 fi
-"$bt/apksigner" sign --ks "$ks" --ks-pass env:TG_PASS --out "$out/TimeGuard.apk" "$out/aligned.apk"
+"$bt/apksigner" sign --ks "$ks" --ks-pass env:TG_PASS --ks-key-alias "$alias" --key-pass env:TG_KEY_PASS --out "$out/TimeGuard.apk" "$out/aligned.apk"
 "$bt/apksigner" verify --verbose --print-certs "$out/TimeGuard.apk"
 "$bt/zipalign" -c 4 "$out/TimeGuard.apk"
 sha256sum "$out/TimeGuard.apk"

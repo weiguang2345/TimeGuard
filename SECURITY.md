@@ -4,8 +4,9 @@
 
 | 版本 | 是否接收安全修复 |
 | --- | --- |
-| v2.0.0（最新正式版） | 是 |
-| v1.1.0 及更早版本 | 不承诺；如问题同时影响 v2.0.0 会在新版本中修复 |
+| v2.1.1（最新正式版） | 是 |
+| v2.0.0 | 是 |
+| v1.1.0 及更早版本 | 不承诺；如问题同时影响受支持版本会在新版本中修复 |
 
 应用只在 [GitHub Releases](https://github.com/weiguang2345/TimeGuard/releases) 发布。仓库源码和构建脚本同样属于本政策范围。
 
@@ -31,8 +32,8 @@
 
 ## 发布与签名安全
 
-- 正式签名私钥只保存在维护者本地的受控位置，**不在 GitHub 仓库、Actions 或 Issue 中**。CI 每次构建只生成一次性测试证书，不接触正式私钥。
-- 正式版本使用同一张本地证书签名。可在安装前用 `apksigner verify --print-certs TimeGuard-v2.0.0.apk` 核对证书 SHA-256 摘要：
+- 正式签名私钥保存在维护者的离线备份及 GitHub Actions Secrets 中，**不在 GitHub 仓库源码、Release 附件或 Issue 中**。普通 CI 只生成一次性测试证书，不接触正式私钥；只有 `release.yml` 在推送 `v*` 标签或手动触发时读取正式密钥，构建结束后立即删除临时密钥文件。
+- 正式版本使用同一张证书签名。可在安装前用 `apksigner verify --print-certs TimeGuard-v2.1.1.apk` 核对证书 SHA-256 摘要：
 
   `8058d6acf55a6fcbb15085a6a6cd1f7c6896138109274d848c58937ebfe32168`
 

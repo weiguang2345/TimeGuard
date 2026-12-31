@@ -5,6 +5,7 @@ import java.util.*;
 /** One grant. Monotonic deadline and foreground intervals are independent. */
 final class Usage {
   final String pkg, why, uid, original;
+  String skipWindow = "";
   final int minutes;
   final boolean extension, skipped;
   final long wall, started, deadline;
@@ -20,6 +21,19 @@ final class Usage {
       boolean skip,
       long elapsed,
       long wall) {
+    this(pkg, why, min, ext, original, skip, elapsed, wall, UUID.randomUUID().toString());
+  }
+
+  Usage(
+      String pkg,
+      String why,
+      int min,
+      boolean ext,
+      String original,
+      boolean skip,
+      long elapsed,
+      long wall,
+      String uid) {
     this.pkg = pkg;
     this.why = why;
     minutes = min;
@@ -29,15 +43,15 @@ final class Usage {
     started = since = elapsed;
     this.wall = stamp = wall;
     deadline = elapsed + min * 60000L;
-    uid = UUID.randomUUID().toString();
+    this.uid = uid;
   }
 
   long remaining(long now) {
     return Math.max(0, deadline - now);
   }
 
-  boolean returnable(long now, int grace) {
-    return away >= 0 && now >= away && now - away < grace * 1000L && now < deadline;
+  boolean returnable(long now) {
+    return away >= 0 && now >= away && now < deadline;
   }
 
   void enter(long now) {

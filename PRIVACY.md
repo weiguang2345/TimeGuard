@@ -1,7 +1,7 @@
 # 隐私政策
 
-生效日期：2026 年 12 月 30 日
-适用版本：TimeGuard v2.0.0（versionCode 200）
+生效日期：2026 年 12 月 31 日
+适用版本：TimeGuard v2.1.1（versionCode 211）
 
 TimeGuard 是一款完全离线运行的应用使用提醒工具。本政策依据仓库内的实际源码和 Android 清单编写，说明应用会接触哪些数据、为什么需要各项权限，以及如何删除数据。
 
@@ -13,8 +13,8 @@ TimeGuard 不收集、不上传、不分享任何个人信息。安装包没有�
 
 所有应用数据都保存在手机的应用私有目录中，其他应用无法读取：
 
-- **偏好设置**（`SharedPreferences`，文件名为 `timeguard`）：受管应用名单、全局确认方式、返回宽限、禁用时段、外观、服务偏好、用途标签、备份格式版本等。
-- **使用记录**（SQLite 数据库 `usage.db`）：每次打开受管应用时的应用名、包名、填写理由、计划时长、实际前台片段起止时间、加时记录、主动放弃记录与跨日切分结果。
+- **偏好设置**（`SharedPreferences`，文件名为 `timeguard`）：受管应用名单、全局确认方式、禁用时段、外观、服务偏好、用途标签、备份格式版本等。
+- **使用记录**（SQLite 数据库 `usage.db`）：每次打开受管应用时的应用名、包名、填写理由、计划时长、实际前台片段起止时间、加时记录、主动放弃记录与跨日切分结果。同次开机恢复使用的放行索引包含包名、记录标识、开机序号、单调计时起止值、原始理由和本次跳过的时段标识。该索引不导出，到期后按需清理。
 
 应用在清单中设置了 `android:allowBackup="false"`，上述数据不会进入系统的云备份或设备迁移备份。
 
@@ -26,8 +26,8 @@ TimeGuard 不收集、不上传、不分享任何个人信息。安装包没有�
 
 | 权限或能力 | 用途 | 是否必需 |
 | --- | --- | --- |
-| 无障碍服务（`TimeGuard · 应用切换提醒`） | 仅订阅窗口状态变化事件（`typeWindowStateChanged`），用于判断前台应用是否在受管名单内、是否处于返回宽限。服务配置明确 `canRetrieveWindowContent="false"`、`canPerformGestures="false"`：不读取页面内容或节点文字，不截屏，不模拟点击或手势。 | 使用无障碍模式时必需 |
-| Shizuku（`moe.shizuku.manager.permission.API_V23`） | 可选。经用户在 Shizuku 中授权后，绑定本地用户服务 `TaskSource`，读取任务切换事件作为第二路前台信号。不内置 Shizuku 管理器，不授予时仍可使用无障碍模式。 | 可选 |
+| 无障碍服务（`TimeGuard · 应用切换提醒`） | 仅订阅窗口状态变化事件（`typeWindowStateChanged`），用于判断前台应用是否在受管名单内、是否已有有效放行。服务配置明确 `canRetrieveWindowContent="false"`、`canPerformGestures="false"`：不读取页面内容或节点文字，不截屏，不模拟点击或手势。 | 使用无障碍模式时必需 |
+| Shizuku（`moe.shizuku.manager.permission.API_V23`） | 授权后，设备上的 TaskSource 服务读取任务包名、焦点、可见性、显示屏与 Android 用户信息，用于判断前台应用和核对操作对象。用户首次同意后，点「我不用了」或「结束使用」会尝试强制停止该用户下目标应用的全部窗口和服务，可能中断下载、消息通知及未保存的编辑。可在设置中关闭。确认状态保存在本机，不随配置备份导出。 | 可选 |
 | 悬浮窗（`SYSTEM_ALERT_WINDOW`） | 在受管应用到期或需要再次确认时显示理由、时长与「结束 / 加时」确认界面（`TYPE_APPLICATION_OVERLAY`）。仅用于本应用自己的提醒界面。 | 使用悬浮确认或仅 Shizuku 拦截时需要 |
 | 通知（`POST_NOTIFICATIONS`） | 显示常驻守护通知、暂停入口，以及可选的系统倒计时通知。 | 可选 |
 | 前台服务（`FOREGROUND_SERVICE`、`FOREGROUND_SERVICE_SPECIAL_USE`） | 仅在用户开启常驻通知，或仅使用 Shizuku 模式时运行低优先级前台服务，保持事件监听可用；通知始终可见。 | 随守护设置启用 |

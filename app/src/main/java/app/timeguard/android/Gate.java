@@ -28,6 +28,12 @@ final class Gate extends Ui {
   TextView prompt;
   long until;
   boolean attached;
+  TextView home, tasks;
+  ScrollView warning;
+  boolean closing;
+  long request;
+  Runnable backRegistration;
+  final Runnable closeTimeout = this::timedOut;
   TextView repeat;
   Map<String, Integer> counts = Collections.emptyMap();
 
@@ -46,7 +52,16 @@ final class Gate extends Ui {
     this.ext = ext;
     wm = c.getSystemService(WindowManager.class);
     mode = d.n("unlock", 1);
-    root = col();
+    root =
+        new LinearLayout(c) {
+          @Override
+          public boolean dispatchKeyEvent(KeyEvent ev) {
+            if (ev.getKeyCode() != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(ev);
+            if (ev.getAction() == KeyEvent.ACTION_UP && !ev.isCanceled()) back();
+            return true;
+          }
+        };
+    root.setOrientation(LinearLayout.VERTICAL);
     root.setBackgroundColor(bg);
     root.setFitsSystemWindows(true);
     LinearLayout body = col();
@@ -76,25 +91,24 @@ final class Gate extends Ui {
           9);
     }
     if (block.isEmpty()) build(body);
-    TextView home =
+    tasks = btn("多任务", false, () -> e.recents(this));
+    tasks.setVisibility(engine.a.useA() ? View.VISIBLE : View.GONE);
+    tasks.setTextSize(13);
+    tasks.setContentDescription("打开系统多任务界面管理小窗");
+    top.addView(tasks, new LinearLayout.LayoutParams(-2, -2));
+    home =
         btn(
             ext ? "结束使用" : "我不用了",
             false,
             () -> {
-              if (e.gate == this) e.home();
+              if (e.gate != this || closing) return;
+              if (showingRisk()) resetAction();
+              else e.finishByChoice(this, false);
             });
     LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2);
     hp.setMargins(dp(20), dp(6), dp(20), dp(16));
     root.addView(home, hp);
     root.setFocusableInTouchMode(true);
-    root.setOnKeyListener(
-        (v, k, ev) -> {
-          if (k == KeyEvent.KEYCODE_BACK) {
-            if (ev.getAction() == 1) e.home();
-            return true;
-          }
-          return false;
-        });
   }
 
   void build(LinearLayout body) {
@@ -251,7 +265,7 @@ final class Gate extends Ui {
   }
 
   void submit() {
-    if (engine.gate != this) return;
+    if (engine.gate != this || closing || showingRisk()) return;
     if (!valid()) {
       if (mode == 1) {
         message.setText("答案不正确，请重试");
@@ -309,6 +323,82 @@ final class Gate extends Ui {
     if (reveal) sc.post(() -> sc.smoothScrollTo(0, sc.getChildAt(0).getHeight()));
   }
 
+  String idleLabel() {
+    return ext ? "结束使用" : "我不用了";
+  }
+
+  boolean showingRisk() {
+    return warning != null && warning.getVisibility() == View.VISIBLE;
+  }
+
+  void warn() {
+    if (closing || showingRisk()) return;
+    try {
+      c.getSystemService(InputMethodManager.class)
+          .hideSoftInputFromWindow(root.getWindowToken(), 0);
+    } catch (RuntimeException ignored) {
+    }
+    if (warning == null) {
+      LinearLayout box = col();
+      pad(box, 24, 32);
+      add(box, tag("TimeGuard  ·  首次使用"), 4);
+      add(box, text("启用一键停止？", 24, ink, true), 20);
+      add(box, title(d.label(id)), 20);
+      add(box, text("这会停止此应用的全部窗口和后台服务。未保存内容可能丢失，播放、下载和消息提醒也可能中断。", 16, ink, false), 14);
+      add(box, sub("启用后，所有受管应用的「我不用了」和「结束使用」都会直接尝试停止对应应用。返回手势只回桌面。你可在设置中关闭此功能。"), 14);
+      add(
+          box,
+          btn(
+              "启用并停止当前应用",
+              true,
+              () -> {
+                if (showingRisk() && !closing) engine.finishByChoice(this, true);
+              }),
+          26);
+      add(
+          box,
+          btn(
+              "仅返回桌面",
+              false,
+              () -> {
+                if (engine.stoppable(this)) engine.home();
+              }),
+          10);
+      warning = scroll(box);
+      root.addView(warning, 1, new LinearLayout.LayoutParams(-1, 0, 1));
+    }
+    sc.setVisibility(View.GONE);
+    warning.setVisibility(View.VISIBLE);
+    home.setText("取消");
+  }
+
+  void resetAction() {
+    engine.h.removeCallbacks(closeTimeout);
+    request = 0;
+    closing = false;
+    if (warning != null) warning.setVisibility(View.GONE);
+    sc.setVisibility(View.VISIBLE);
+    home.setEnabled(true);
+    home.setText(idleLabel());
+  }
+
+  void waiting(long seq) {
+    resetAction();
+    request = seq;
+    closing = true;
+    home.setEnabled(false);
+    home.setText("正在停止…");
+    engine.h.postDelayed(closeTimeout, 2000);
+  }
+
+  private void timedOut() {
+    if (engine.gate == this && closing) engine.stopResult(request, id, StopPolicy.UNCONFIRMED);
+  }
+
+  void back() {
+    if (engine.gate == this && !closing) engine.backToHome();
+  }
+
   void show() {
     int type =
         engine.a.useA()
@@ -326,9 +416,33 @@ final class Gate extends Ui {
     lp.setTitle("TimeGuard · 使用确认");
     wm.addView(root, lp);
     attached = true;
+    if (Build.VERSION.SDK_INT >= 33) backRegistration = BackApi.install(root, this::back);
+  }
+
+  private static final class BackApi {
+    static Runnable install(View root, Runnable callback) {
+      try {
+        android.window.OnBackInvokedDispatcher dispatcher = root.findOnBackInvokedDispatcher();
+        if (dispatcher != null) {
+          android.window.OnBackInvokedCallback back = callback::run;
+          dispatcher.registerOnBackInvokedCallback(
+              android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back);
+          return () -> dispatcher.unregisterOnBackInvokedCallback(back);
+        }
+      } catch (RuntimeException ignored) {
+      }
+      return null;
+    }
   }
 
   void remove() {
+    if (backRegistration != null)
+      try {
+        backRegistration.run();
+      } catch (RuntimeException ignored) {
+      }
+    backRegistration = null;
+    engine.h.removeCallbacks(closeTimeout);
     engine.h.removeCallbacks(clock);
     if (attached)
       try {

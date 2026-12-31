@@ -107,7 +107,7 @@ final class Options {
   }
 
   static final String[] GLOBAL = {
-    "tags", "more", "casual", "math", "quick", "unlock", "cool", "grace", "windows", "hide", "theme"
+    "tags", "more", "casual", "math", "quick", "unlock", "cool", "windows", "hide", "theme"
   };
 
   static JSONObject dump(Data d) throws JSONException {
@@ -135,7 +135,7 @@ final class Options {
       for (String key : GLOBAL) e.remove(key);
       for (Map.Entry<String, Object> item : settings.entrySet())
         put(e, item.getKey(), item.getValue());
-      e.putStringSet("apps", apps).remove("white").apply();
+      e.remove("grace").putStringSet("apps", apps).remove("white").apply();
     }
   }
 
@@ -171,8 +171,7 @@ final class Options {
           break;
         default:
           int n = (Integer) value;
-          if (n < ("cool".equals(key) ? 1 : 0)
-              || n > ("cool".equals(key) ? 600 : "grace".equals(key) ? 3600 : 2))
+          if (n < ("cool".equals(key) ? 1 : 0) || n > ("cool".equals(key) ? 600 : 2))
             throw new IllegalArgumentException();
       }
       out.settings.put(key, value);

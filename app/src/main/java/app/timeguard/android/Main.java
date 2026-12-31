@@ -348,7 +348,7 @@ public final class Main extends Activity {
     u.pad(box, 22, 12);
     EditText field = u.add(box, u.field(name, "" + d.n(key, def), true), 0);
     field.selectAll();
-    u.add(box, u.sub(key.equals("grace") ? "0 表示离开即结束。宽限期间倒计时继续。" : "倒计时结束后可确认进入。"), 10);
+    u.add(box, u.sub("倒计时结束后可确认进入。"), 10);
     AlertDialog dialog =
         new AlertDialog.Builder(this)
             .setTitle(name)
@@ -529,17 +529,21 @@ public final class Main extends Activity {
         });
     if (mode[0] == 2)
       arrow(rules, "冷静期", d.n("cool", 10) + " 秒", () -> numberDialog("冷静期（秒）", "cool", 10, 1, 600));
-    arrow(
-        rules,
-        "返回宽限",
-        d.n("grace", 30) + " 秒",
-        () -> numberDialog("返回宽限（秒）", "grace", 30, 0, 3600));
+    u.add(rules, u.sub("每个应用独立计时。到期前可随时返回，切换应用和熄屏不暂停计时。"), 12);
     arrow(
         rules,
         "全局禁用时段",
         d.windows().isEmpty() ? "未启用" : d.windows().size() + " 个时段 · 可单次跳过",
         this::periods);
     new OptionDialogs(this, panel(), "");
+    u.toggle(
+        rules,
+        "主动结束时强制停止",
+        "需要 Shizuku。首次点「我不用了」或「结束使用」会说明风险。返回和切换应用不会停止进程。",
+        d.b("stopEnabled", true),
+        on -> {
+          d.p.edit().putBoolean("stopEnabled", on).remove("stopAccepted").apply();
+        });
     heading("本机数据");
     LinearLayout backup = panel();
     arrow(backup, "导出备份", "应用名单、全局配置和使用记录 · 明文 JSON", () -> Backup.exportFile(this));
@@ -562,7 +566,7 @@ public final class Main extends Activity {
           d.flag("hide", on);
           recent();
         });
-    u.add(body, u.sub("TimeGuard  2.0.0   ·   完全离线"), 20);
+    u.add(body, u.sub("TimeGuard  2.1.1   ·   完全离线"), 20);
   }
 
   void choose(String title, String key, String[] opts) {
@@ -578,7 +582,8 @@ public final class Main extends Activity {
                 d.flag("notificationPause", false);
               d.p.edit().putInt(key, i).apply();
               v.dismiss();
-              a.update();
+              a.engine.clearFocus();
+              a.syncServices();
               render(true);
             })
         .show();
@@ -606,7 +611,7 @@ public final class Main extends Activity {
 
   void permissions() {
     u.add(body, u.text("服务与权限", 23, u.ink, true), 8);
-    u.add(body, u.sub("TimeGuard 仅识别前台应用的包名，不读取页面文字，不截屏。用途和计时记录只保存在本机。"), 9);
+    u.add(body, u.sub("识别前台应用，不读取页面文字，不截屏。用途和计时记录只保存在本机。"), 9);
     LinearLayout p = panel();
     u.add(p, u.tag(a.state()), 0);
     String[] opts = {"自动双通道（推荐）", "仅无障碍", "仅 Shizuku（需悬浮窗）"};
@@ -617,6 +622,7 @@ public final class Main extends Activity {
         a.watcher == null ? "建议开启 · 选择「TimeGuard」并确认" : "服务已连接",
         () -> open(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
     arrow(p, "2   Shizuku 增强", a.bridge.info + " · 点按授权或重连", a.bridge::authorize);
+    u.add(p, u.sub("连接后可在拦截页主动停止受管应用。仅无障碍模式支持返回桌面和打开多任务界面。"), 8);
     arrow(
         p,
         "3   悬浮窗",
@@ -643,7 +649,7 @@ public final class Main extends Activity {
             requestPermissions(new String[] {"android.permission.POST_NOTIFICATIONS"}, 21);
           if (!on) d.flag("notificationPause", false);
           d.flag("keep", on);
-          a.update();
+          a.syncServices();
         });
     boolean exempt = d.exempt();
     arrow(

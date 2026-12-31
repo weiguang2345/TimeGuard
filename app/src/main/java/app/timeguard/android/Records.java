@@ -161,12 +161,17 @@ final class Records {
 
   void previewClean(LocalDate cutoff) {
     Journal j = m.d.log;
-    String[] args = {"" + Journal.midnight(cutoff)};
+    String where = "finish < ? AND uid NOT IN (SELECT uid FROM grants WHERE boot=? AND deadline>?)";
+    String[] args = {
+      "" + Journal.midnight(cutoff),
+      "" + m.a.engine.boot,
+      "" + android.os.SystemClock.elapsedRealtime()
+    };
     j.run(
         () -> {
           long count =
               android.database.DatabaseUtils.longForQuery(
-                  j.getReadableDatabase(), "SELECT COUNT(*) FROM entries WHERE finish < ?", args);
+                  j.getReadableDatabase(), "SELECT COUNT(*) FROM entries WHERE " + where, args);
           j.ui.post(
               () -> {
                 if (m.isDestroyed() || m.isFinishing()) return;
@@ -184,7 +189,7 @@ final class Records {
                             j.run(
                                 () -> {
                                   int removed =
-                                      j.getWritableDatabase().delete("entries", "finish < ?", args);
+                                      j.getWritableDatabase().delete("entries", where, args);
                                   j.ui.post(() -> m.a.toast("已清理 " + removed + " 条记录"));
                                 }))
                     .show();

@@ -40,14 +40,16 @@ public class PolicyTests {
         u.leave(start + t);
         check(u.total == total, "foreground usage");
         check(u.remaining(start + t) == Math.max(0, 300000 - t), "fixed deadline");
-        check(!u.returnable(start + t + 30000, 30), "exclusive grace");
-        check(!u.returnable(start + t, 0), "no grace");
+        check(
+            u.returnable(start + t + 30000) == (t + 30000 < 300000),
+            "30s return depends only on deadline");
+        check(u.returnable(start + t) == (t < 300000), "immediate return");
         t += off;
         if (t >= 300000) {
-          check(!u.returnable(start + t, 30), "expired while away");
+          check(!u.returnable(start + t), "expired while away");
           break;
         }
-        check(u.returnable(start + t, 30), "grace");
+        check(u.returnable(start + t), "valid deadline");
         u.enter(start + t);
       }
       long sum = 0;
