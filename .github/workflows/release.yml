@@ -1,0 +1,149 @@
+name: TimeGuard Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing release tag, for example v2.1.1'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+concurrency:
+  group: timeguard-release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref_name }}
+          persist-credentials: false
+      - name: Use JDK 21
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - name: Check build metadata consistency
+        run: bash scripts/check-consistency.sh
+      - name: Test timing and policy
+        run: |
+          mkdir -p build
+          bash test.sh 2>&1 | tee build/policy-tests.log
+      - name: Restore cached Robolectric SDK jars
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented
+          key: robolectric-${{ runner.os }}-${{ hashFiles('app/build.gradle') }}
+          restore-keys: |
+            robolectric-${{ runner.os }}-
+      - name: Pre-fetch Robolectric SDK jars
+        run: bash scripts/ci-prefetch-robolectric.sh
+      - name: Prepare SDK 35
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:?}"
+          if [[ ! -x "$sdk/build-tools/35.0.0/d8" || ! -f "$sdk/platforms/android-35/android.jar" ]]; then
+            "$sdk/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0'
+          fi
+          echo "ANDROID_SDK_ROOT=$sdk" >> "$GITHUB_ENV"
+      - name: Run Android framework tests
+        run: bash gradlew --no-daemon --console=plain :app:testDebugUnitTest
+      - name: Build and sign release APK
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          EXPECTED_CERT_SHA256: 8058d6acf55a6fcbb15085a6a6cd1f7c6896138109274d848c58937ebfe32168
+        run: |
+          set -euo pipefail
+          for name in ANDROID_KEYSTORE_BASE64 ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "Missing required Actions secret: $name" >&2
+              exit 1
+            fi
+          done
+          umask 077
+          ks="$RUNNER_TEMP/release.p12"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ks"
+          trap 'rm -f "$ks"' EXIT
+          export TG_KEYSTORE="$ks"
+          export TG_PASS="$ANDROID_KEYSTORE_PASSWORD"
+          export TG_ALIAS="$ANDROID_KEY_ALIAS"
+          export TG_KEY_PASS="$ANDROID_KEY_PASSWORD"
+          bash build-local.sh
+          apk=build/local/TimeGuard.apk
+          bt="$ANDROID_SDK_ROOT/build-tools/35.0.0"
+          version=$("$bt/aapt" dump badging "$apk" | sed -n "s/^package: name='app.timeguard.android' versionCode='[0-9]*' versionName='\([^']*\)'.*/\1/p" | head -n1)
+          if [[ "v$version" != "$RELEASE_TAG" ]]; then
+            echo "Release tag $RELEASE_TAG does not match APK version v$version" >&2
+            exit 1
+          fi
+          fingerprint=$("$bt/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          if [[ "$fingerprint" != "$EXPECTED_CERT_SHA256" ]]; then
+            echo "Signing certificate mismatch" >&2
+            exit 1
+          fi
+          bash verify-apk.sh "$apk"
+          mkdir -p dist
+          cp "$apk" "dist/TimeGuard-${RELEASE_TAG}.apk"
+          (cd dist && sha256sum "TimeGuard-${RELEASE_TAG}.apk" > SHA256SUMS)
+          cat dist/SHA256SUMS
+      - name: Upload release files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-${{ env.RELEASE_TAG }}
+          path: dist/
+          retention-days: 7
+      - name: Upload test reports on failure
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-test-reports-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            build/policy-tests.log
+            app/build/test-results/testDebugUnitTest/
+            app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Download release files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh run download "$GITHUB_RUN_ID" --name "release-${RELEASE_TAG}" --dir dist
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ls -l dist
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/TimeGuard-*.apk dist/SHA256SUMS --clobber
+          else
+            gh release create "$RELEASE_TAG" dist/TimeGuard-*.apk dist/SHA256SUMS \
+              --title "TimeGuard $RELEASE_TAG" --generate-notes --verify-tag
+          fi

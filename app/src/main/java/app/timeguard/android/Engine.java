@@ -30,8 +30,129 @@ final class Engine {
   String ime, foreground = "", pending = "", error = "", lastScreen = "";
   boolean sleeping, skipped, declined;
   int attempts;
+  // Only run is billable. Parked grants have a fixed deadline and no scheduled callbacks.
+  final Map<String, Usage> grants = new HashMap<>();
+  final int boot;
+  boolean restoring;
+  final Set<String> invalidDuringLoad = new HashSet<>();
+  String skipWindow = "";
   Usage run, expired;
   Gate gate;
+  long stopSerial;
+  String justStopped = "";
+  long ignoreUntil;
+  final Runnable settle = this::settled;
+
+  void settled() {
+    justStopped = "";
+    a.bridge.query();
+  }
+
+  boolean stoppable(Gate source) {
+    return source != null
+        && source == gate
+        && !source.closing
+        && a.active()
+        && !sleeping
+        && source.id.equals(foreground)
+        && pending.isEmpty()
+        && d.managed(source.id)
+        && power.isInteractive()
+        && !keys.isKeyguardLocked();
+  }
+
+  // An explicit button click is the only way to arrive here. Back never calls this method.
+  void finishByChoice(Gate source, boolean acceptedNow) {
+    if (!stoppable(source)) return;
+    if (!d.b("stopEnabled", true) || !a.shReady()) {
+      if (d.b("stopEnabled", true)) a.toast("Shizuku 未连接，仅返回桌面");
+      home();
+      return;
+    }
+    if (!StopPolicy.eligible(source.id)
+        || source.id.equals(ime)
+        || temporary.contains(source.id)
+        || protectedApp(source.id)) {
+      a.toast("此应用不执行强制停止，仅返回桌面");
+      home();
+      return;
+    }
+    if (!d.b("stopAccepted", false)) {
+      if (!acceptedNow || !source.showingRisk()) {
+        source.warn();
+        return;
+      }
+      d.flag("stopAccepted", true);
+    }
+    long request = ++stopSerial;
+    decline();
+    source.waiting(request);
+    if (!a.bridge.stopPackage(source.id, request))
+      stopResult(request, source.id, StopPolicy.DENIED);
+  }
+
+  boolean protectedApp(String pkg) {
+    try {
+      android.telecom.TelecomManager telecom =
+          a.getSystemService(android.telecom.TelecomManager.class);
+      if (telecom != null && pkg.equals(telecom.getDefaultDialerPackage())) return true;
+      if (pkg.equals(android.provider.Telephony.Sms.getDefaultSmsPackage(a))) return true;
+      for (android.content.pm.ResolveInfo info :
+          a.getPackageManager()
+              .queryIntentActivities(
+                  new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)) {
+        if (info.activityInfo != null && pkg.equals(info.activityInfo.packageName)) return true;
+      }
+    } catch (RuntimeException unavailable) {
+      return true;
+    }
+    return false;
+  }
+
+  void stopChannelLost() {
+    if (gate == null) return;
+    if (gate.closing) stopResult(gate.request, gate.id, StopPolicy.UNCONFIRMED);
+    else gate.resetAction();
+  }
+
+  void stopResult(long request, String pkg, int status) {
+    if (gate == null
+        || !gate.closing
+        || gate.request != request
+        || !gate.id.equals(pkg)
+        || !foreground.equals(pkg)) return;
+    gate.resetAction();
+    if (status == StopPolicy.OK) {
+      clearFocus();
+      justStopped = pkg;
+      ignoreUntil = SystemClock.elapsedRealtime() + 320;
+      h.removeCallbacks(settle);
+      h.postDelayed(settle, 320);
+      return;
+    }
+    if (!pending.isEmpty()) return;
+    if (status == StopPolicy.CHANGED) {
+      a.toast("前台应用已变化，未执行停止");
+      a.bridge.query();
+      return;
+    }
+    a.toast(status == StopPolicy.DENIED ? "系统未允许停止，已尝试返回桌面" : "未确认停止结果，请在多任务界面检查");
+    if (status == StopPolicy.DENIED) home();
+  }
+
+  void recents(Gate source) {
+    if (source != gate || source.closing || !a.useA() || !pending.isEmpty()) return;
+    try {
+      if (a.watcher.performGlobalAction(AccessibilityService.GLOBAL_ACTION_RECENTS)) {
+        clearFocus();
+        h.postDelayed(a.bridge::query, 350);
+        return;
+      }
+    } catch (RuntimeException ignored) {
+    }
+    a.toast("请使用系统手势打开多任务界面");
+  }
+
   long previous;
   String lastNotification = "";
 
@@ -65,6 +186,19 @@ final class Engine {
     d = a.data;
     h = a.ui;
     ime = d.ime();
+    boot = Journal.bootNumber(a);
+    if (a.active() && d.b("hasGrants", false)) {
+      restoring = true;
+      d.log.run(
+          () -> {
+            Map<String, Usage> saved = new HashMap<>();
+            try {
+              saved.putAll(d.log.resumeGrants(boot, SystemClock.elapsedRealtime()));
+            } finally {
+              h.post(() -> finishRestore(saved));
+            }
+          });
+    }
     power = a.getSystemService(PowerManager.class);
     keys = a.getSystemService(KeyguardManager.class);
     IntentFilter f = new IntentFilter();
@@ -73,6 +207,7 @@ final class Engine {
           Intent.ACTION_SCREEN_OFF,
           Intent.ACTION_SCREEN_ON,
           Intent.ACTION_USER_PRESENT,
+          Intent.ACTION_CONFIGURATION_CHANGED,
           Intent.ACTION_TIME_CHANGED,
           Intent.ACTION_TIMEZONE_CHANGED,
           Intent.ACTION_DATE_CHANGED,
@@ -95,12 +230,29 @@ final class Engine {
                 h.removeCallbacks(focus);
                 h.postDelayed(focus, 170);
               }
+            } else if (Intent.ACTION_CONFIGURATION_CHANGED.equals(action)) {
+              if (!sleeping && a.shReady() && d.managed(foreground)) {
+                a.bridge.query();
+              }
             } else if (Intent.ACTION_INPUT_METHOD_CHANGED.equals(action)) ime = d.ime();
             else if (!sleeping && !foreground.isEmpty()) evaluate();
           }
         };
     if (Build.VERSION.SDK_INT >= 33) a.registerReceiver(r, f, Context.RECEIVER_NOT_EXPORTED);
     else a.registerReceiver(r, f);
+  }
+
+  void finishRestore(Map<String, Usage> saved) {
+    if (!restoring) return;
+    restoring = false;
+    long now = SystemClock.elapsedRealtime();
+    for (Usage u : saved.values()) {
+      if (d.managed(u.pkg) && !invalidDuringLoad.contains(u.pkg) && u.returnable(now))
+        grants.put(u.pkg, u);
+    }
+    invalidDuringLoad.clear();
+    if (grants.isEmpty()) d.flag("hasGrants", false);
+    if (a.active() && !sleeping && d.managed(foreground)) move(foreground, now);
   }
 
   void event(String pkg, long time, boolean fromShizuku) {
@@ -120,7 +272,10 @@ final class Engine {
     long now = SystemClock.uptimeMillis();
     if (time <= 0 || time > now) time = now;
     if (time < order.last) return;
+    if (pkg.equals(justStopped) && SystemClock.elapsedRealtime() < ignoreUntil) return;
     if (pkg.equals(a.getPackageName()) && gate != null && !fromShizuku) return;
+    if (!fromShizuku && a.shReady() && d.managed(pkg) && (!pkg.equals(foreground) || gate != null))
+      a.bridge.query();
     if (pkg.equals(foreground)) {
       h.removeCallbacks(exit);
       pending = "";
@@ -162,7 +317,10 @@ final class Engine {
       save();
     }
     h.removeCallbacks(tick);
+    run = null;
+
     foreground = id;
+    skipWindow = "";
     skipped = false;
     declined = false;
     expired = null;
@@ -172,11 +330,21 @@ final class Engine {
       updateNotification();
       return;
     }
-    if (run != null) {
-      if (run.pkg.equals(id) && run.returnable(stamp, d.n("grace", 30))) {
-        run.enter(stamp);
-        skipped = run.skipped;
-      } else run = null;
+    if (restoring) {
+      hide();
+      return;
+    }
+    Usage saved = grants.get(id);
+    if (saved != null) {
+      long at = Math.max(saved.away, stamp);
+      if (saved.returnable(now)) {
+        run = saved;
+        run.enter(at);
+        skipWindow = run.skipWindow;
+      } else {
+        grants.remove(id);
+        d.log.revoke(id);
+      }
     }
     evaluate();
   }
@@ -201,17 +369,32 @@ final class Engine {
   void reset() {
     clearFocus();
     lastScreen = "";
+    restoring = false;
+    justStopped = "";
+    h.removeCallbacks(settle);
+    grants.clear();
+    invalidDuringLoad.clear();
+    d.flag("hasGrants", false);
+    d.log.revoke(null);
     run = null;
   }
 
   void invalidate(String id) {
-    if (run != null && run.pkg.equals(id)) run = null;
+    if (restoring) invalidDuringLoad.add(id);
+    if (run != null && run.pkg.equals(id)) {
+      run.leave(SystemClock.elapsedRealtime());
+      save();
+      run = null;
+      updateNotification();
+    }
+    grants.remove(id);
+    d.log.revoke(id);
     if (id.equals(foreground)) evaluate();
   }
 
   void rehost() {
     if (!a.useA() && !a.shReady()) {
-      reset();
+      clearFocus();
       return;
     }
     if (gate != null) {
@@ -229,24 +412,37 @@ final class Engine {
 
   void evaluate() {
     h.removeCallbacks(tick);
-    if (!a.active() || !d.managed(foreground) || sleeping || (!a.useA() && !a.shReady())) {
+    if (restoring
+        || !a.active()
+        || !d.managed(foreground)
+        || sleeping
+        || (!a.useA() && !a.shReady())) {
       hide();
       return;
     }
     long now = SystemClock.elapsedRealtime();
     java.time.ZonedDateTime local = java.time.ZonedDateTime.now();
     List<WindowRule> rules = d.windows();
-    boolean blocked = WindowRule.active(rules, local) && !skipped;
+    String occurrence = WindowRule.occurrence(rules, local);
+    skipped = !occurrence.isEmpty() && occurrence.equals(skipWindow);
+    boolean blocked = !occurrence.isEmpty() && !skipped;
     long wait = WindowRule.next(rules, local);
     if (run != null) {
+      long before = run.total;
       run.checkpoint(now);
-      save();
+      if (before != run.total) save();
       if (run.remaining(now) == 0) {
         expired = run;
+        skipWindow = "";
+        grants.remove(foreground);
+        d.log.revoke(foreground);
         run = null;
         skipped = false;
         blocked = WindowRule.active(rules, local);
       } else if (blocked) {
+        grants.remove(foreground);
+        d.log.revoke(foreground);
+        skipWindow = "";
         run = null;
       } else {
         hide();
@@ -289,21 +485,27 @@ final class Engine {
 
   void skip(Gate source) {
     if (source != gate
+        || source.closing
+        || source.showingRisk()
         || source.block.isEmpty()
         || !source.id.equals(foreground)
         || !pending.isEmpty()) return;
-    skipped = true;
+    skipWindow = WindowRule.occurrence(d.windows(), java.time.ZonedDateTime.now());
     evaluate();
   }
 
   void allow(Gate source, String why, int minutes, boolean extension) {
     if (source != gate
+        || source.closing
+        || source.showingRisk()
         || !source.id.equals(foreground)
         || !pending.isEmpty()
         || !source.block.isEmpty()
         || !a.active()
         || !d.managed(foreground)) return;
-    if (d.blocked() && !skipped) {
+    String active = WindowRule.occurrence(d.windows(), java.time.ZonedDateTime.now());
+    skipped = !active.isEmpty() && active.equals(skipWindow);
+    if (!active.isEmpty() && !skipped) {
       evaluate();
       return;
     }
@@ -322,11 +524,16 @@ final class Engine {
     expired = null;
     declined = false;
     previous = run.started;
+    run.skipWindow = skipped ? skipWindow : "";
+    grants.values().removeIf(u -> u.remaining(previous) == 0);
+    grants.put(foreground, run);
+    if (!d.b("hasGrants", false)) d.flag("hasGrants", true);
+    d.log.grant(run, boot);
     hide();
     evaluate();
   }
 
-  void home() {
+  void decline() {
     if (gate != null && !declined && !gate.ext && foreground.equals(gate.id)) {
       declined = true;
       d.log.save(
@@ -341,6 +548,14 @@ final class Engine {
               System.currentTimeMillis()),
           Journal.DECLINE);
     }
+  }
+
+  void home() {
+    decline();
+    backToHome();
+  }
+
+  void backToHome() {
     boolean ok = false;
     if (a.useA())
       try {

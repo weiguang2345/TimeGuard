@@ -6,19 +6,27 @@ import java.lang.reflect.*;
 import java.util.List;
 
 /**
- * Non-daemon Shizuku user service. Only a top package identifier is returned. No screen content,
- * file access, package control or arbitrary command interface.
+ * Non-daemon Shizuku user service. Reports the foreground package. Supports a checked user request
+ * to stop that package.
  */
 public final class TaskSource extends Binder {
   static final String ID = "app.timeguard.android.tasks";
-  static final int REGISTER = 1, UPDATE = 2, QUERY = 3, EXEMPT = 4, RESTORE = 5, RESULT = 6;
+  static final int REGISTER = 1,
+      UPDATE = 2,
+      QUERY = 3,
+      EXEMPT = 4,
+      RESTORE = 5,
+      RESULT = 6,
+      STOP = 9,
+      STOP_RESULT = 10;
   private IBinder client;
   private Object manager, listener;
   private Method getTasks, unregister;
   private Object[] args;
   private final HandlerThread thread = new HandlerThread("focus-events");
   private final Handler handler;
-  private String last = "";
+  private String last;
+  private int ownerUid = -1;
 
   public TaskSource() {
     attachInterface(null, ID);
@@ -77,12 +85,131 @@ public final class TaskSource extends Binder {
     listener = obs;
   }
 
+  private static Object field(Object obj, String key, Object fallback) {
+    try {
+      return obj.getClass().getField(key).get(obj);
+    } catch (Exception e) {
+      return fallback;
+    }
+  }
+
+  static String packageOf(Object task) {
+    Object top = field(task, "topActivity", null);
+    return top instanceof ComponentName ? ((ComponentName) top).getPackageName() : null;
+  }
+
+  static int userOf(Object task) {
+    Object user = field(task, "userId", null);
+    if (user instanceof Integer) return (int) user;
+    Object activity = field(task, "topActivityInfo", null);
+    if (activity instanceof android.content.pm.ActivityInfo) {
+      android.content.pm.ApplicationInfo app =
+          ((android.content.pm.ActivityInfo) activity).applicationInfo;
+      if (app != null && app.uid >= 0) return app.uid / 100000;
+    }
+    return -1;
+  }
+
+  static boolean possibleFront(Object task) {
+    return task != null
+        && Integer.valueOf(0).equals(field(task, "displayId", 0))
+        && !Boolean.FALSE.equals(field(task, "isFocused", null))
+        && !Boolean.FALSE.equals(field(task, "isVisible", null));
+  }
+
+  static Object chooseFront(List<?> tasks) {
+    for (Object t : tasks)
+      if (possibleFront(t) && Boolean.TRUE.equals(field(t, "isFocused", null))) return t;
+    // Older releases expose only stack order. An ambiguous first entry may
+    // trigger a gate, but stop() independently rejects a known focus mismatch.
+    return tasks.isEmpty() ? null : tasks.get(0);
+  }
+
+  private Object front() throws Exception {
+    List<?> list = (List<?>) getTasks.invoke(manager, args);
+    if (list.isEmpty() || possibleFront(list.get(0))) return chooseFront(list);
+    // Expand the query only on a contradictory event, never on a timer.
+    Object[] more = args.clone();
+    more[0] = 6;
+    return chooseFront((List<?>) getTasks.invoke(manager, more));
+  }
+
   private String top() throws Exception {
-    List<?> tasks = (List<?>) getTasks.invoke(manager, args);
-    if (tasks.isEmpty()) return null;
-    Object task = tasks.get(0);
-    ComponentName name = (ComponentName) task.getClass().getField("topActivity").get(task);
-    return name == null ? null : name.getPackageName();
+    return packageOf(front());
+  }
+
+  private boolean authorized(int uid) throws Exception {
+    Object pm = Class.forName("android.app.AppGlobals").getMethod("getPackageManager").invoke(null);
+    String[] packages =
+        (String[])
+            Class.forName("android.content.pm.IPackageManager")
+                .getMethod("getPackagesForUid", int.class)
+                .invoke(pm, uid);
+    return packages != null && packages.length == 1 && StopPolicy.SELF.equals(packages[0]);
+  }
+
+  private void reply(IBinder token, long seq, String pkg, int status) {
+    if (client != token) return;
+    Parcel p = Parcel.obtain();
+    try {
+      p.writeInterfaceToken(ID);
+      p.writeLong(seq);
+      p.writeString(pkg);
+      p.writeInt(status);
+      token.transact(STOP_RESULT, p, null, FLAG_ONEWAY);
+    } catch (RemoteException ignored) {
+    } finally {
+      p.recycle();
+    }
+  }
+
+  // The only control operation is a typed, short-lived request tied to a live client.
+  // No shell command, PID, arbitrary Android user, or geometry supplied by the UI.
+  private void stop(IBinder token, int caller, long seq, long when, String pkg) {
+    if (token == null || token != client || caller != ownerUid || !token.isBinderAlive()) return;
+    try {
+      if (!StopPolicy.eligible(pkg) || !authorized(caller)) {
+        reply(token, seq, pkg, StopPolicy.DENIED);
+        return;
+      }
+      Object am = Class.forName("android.app.ActivityManager").getMethod("getService").invoke(null);
+      Method stop =
+          Class.forName("android.app.IActivityManager")
+              .getMethod("forceStopPackage", String.class, int.class);
+      Object live = front();
+      int user = userOf(live);
+      if (!possibleFront(live)
+          || !StopPolicy.matches(
+              pkg, packageOf(live), user, caller, SystemClock.elapsedRealtime() - when)) {
+        reply(token, seq, pkg, StopPolicy.CHANGED);
+        publish(true);
+        return;
+      }
+      stop.invoke(am, pkg, user);
+      // Check the outcome once the transition settles. Never issue a second stop.
+      handler.postDelayed(() -> checkStopped(token, seq, pkg, false), 160);
+    } catch (Exception denied) {
+      reply(token, seq, pkg, StopPolicy.DENIED);
+    }
+  }
+
+  private void checkStopped(IBinder token, long seq, String pkg, boolean finalCheck) {
+    if (client != token) return;
+    String current = null;
+    try {
+      current = top();
+    } catch (Exception ignored) {
+    }
+    if ((current == null || pkg.equals(current)) && !finalCheck) {
+      handler.postDelayed(() -> checkStopped(token, seq, pkg, true), 280);
+      return;
+    }
+    reply(
+        token,
+        seq,
+        pkg,
+        current != null && !pkg.equals(current) ? StopPolicy.OK : StopPolicy.UNCONFIRMED);
+    publish(true);
   }
 
   private void publish(boolean force) {
@@ -95,6 +222,7 @@ public final class TaskSource extends Binder {
       out.writeInterfaceToken(ID);
       out.writeString(name);
       out.writeLong(stamp);
+
       client.transact(UPDATE, out, null, FLAG_ONEWAY);
       last = name;
     } catch (Exception ignored) {
@@ -147,6 +275,16 @@ public final class TaskSource extends Binder {
       System.exit(0);
       return true;
     }
+    int caller = Binder.getCallingUid();
+    if (code == STOP) {
+      in.enforceInterface(ID);
+      IBinder token = in.readStrongBinder();
+      long seq = in.readLong(), when = in.readLong();
+      String pkg = in.readString();
+      if (seq > 0 && StopPolicy.eligible(pkg))
+        handler.post(() -> stop(token, caller, seq, when, pkg));
+      return true;
+    }
     if (code == EXEMPT || code == RESTORE) {
       in.enforceInterface(ID);
       if (client != null) handler.post(() -> power(code == EXEMPT));
@@ -158,6 +296,9 @@ public final class TaskSource extends Binder {
         IBinder ch = in.readStrongBinder();
         handler.post(
             () -> {
+              if (ch == null || (client != null && client.isBinderAlive() && ownerUid != caller))
+                return;
+              ownerUid = caller;
               client = ch;
               try {
                 start();

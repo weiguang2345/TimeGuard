@@ -75,6 +75,19 @@ final class WindowRule {
     return false;
   }
 
+  // Bind a skip to the specific local occurrences, including overnight rules.
+  static String occurrence(List<WindowRule> list, ZonedDateTime now) {
+    StringBuilder key = new StringBuilder();
+    int minute = now.getHour() * 60 + now.getMinute();
+    for (WindowRule r : list) {
+      if (!r.active(now.getDayOfWeek().getValue(), minute)) continue;
+      LocalDate date = now.toLocalDate();
+      if (r.start > r.end && minute < r.end) date = date.minusDays(1);
+      key.append(r).append('@').append(date).append('/').append(now.getZone()).append(';');
+    }
+    return key.toString();
+  }
+
   static long next(List<WindowRule> list, ZonedDateTime now) {
     long next = Long.MAX_VALUE;
     for (WindowRule r : list)

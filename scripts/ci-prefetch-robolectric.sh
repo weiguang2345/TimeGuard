@@ -43,7 +43,7 @@ fetch_one() {
   local version="$1"
   local dir="$local_repo/$version"
   local dest="$dir/$version.jar"
-  if [ -s "$dest" ]; then
+  if [ -s "$dest" ] && jar_ok "$dest"; then
     echo "Robolectric SDK jar already cached: $version"
     return 0
   fi
@@ -53,7 +53,7 @@ fetch_one() {
   local base
   for base in "${base_urls[@]}"; do
     echo "Fetching Robolectric SDK jar $version from $base"
-    if curl --fail --location --silent --show-error \
+    if curl --retry 1 --retry-delay 2 --retry-max-time 245 --fail --location --silent --show-error \
         --connect-timeout 20 --max-time 240 \
         --speed-time 30 --speed-limit 20480 \
         -o "$tmp" "$base/org/robolectric/android-all-instrumented/$version/android-all-instrumented-$version.jar" \

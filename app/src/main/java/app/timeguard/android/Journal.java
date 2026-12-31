@@ -117,7 +117,7 @@ final class Journal extends SQLiteOpenHelper {
   final Handler ui = new Handler(Looper.getMainLooper());
 
   Journal(Data d) {
-    super(d.c, "usage.db", null, 1);
+    super(d.c, "usage.db", null, 2);
     data = d;
     run(this::migrate);
   }
@@ -128,10 +128,116 @@ final class Journal extends SQLiteOpenHelper {
             + " NOT NULL)");
     db.execSQL("CREATE INDEX by_start ON entries(start)");
     db.execSQL("CREATE INDEX by_finish ON entries(finish)");
+    createGrants(db);
   }
 
   public void onUpgrade(SQLiteDatabase db, int from, int to) {
-    throw new IllegalStateException();
+    if (from == 1 && to == 2) createGrants(db);
+    else throw new IllegalStateException();
+  }
+
+  private static void createGrants(SQLiteDatabase db) {
+    db.execSQL(
+        "CREATE TABLE grants (pkg TEXT PRIMARY KEY, uid TEXT NOT NULL, boot INTEGER, started"
+            + " INTEGER, deadline INTEGER, original TEXT, occurrence TEXT)");
+  }
+
+  static int bootNumber(Context c) {
+    try {
+      return android.provider.Settings.Global.getInt(
+          c.getContentResolver(), android.provider.Settings.Global.BOOT_COUNT, -1);
+    } catch (RuntimeException unavailable) {
+      return -1;
+    }
+  }
+
+  // This index is private to this device. Backups contain journal rows only.
+  void grant(Usage u, int boot) {
+    Row row = new Row(u, data, u.extension ? EXTEND : OPEN);
+    ContentValues meta = new ContentValues();
+    meta.put("pkg", u.pkg);
+    meta.put("uid", u.uid);
+    meta.put("boot", boot);
+    meta.put("started", u.started);
+    meta.put("deadline", u.deadline);
+    meta.put("original", u.original);
+    meta.put("occurrence", u.skipWindow);
+    run(
+        () -> {
+          SQLiteDatabase db = getWritableDatabase();
+          db.beginTransaction();
+          try {
+            write(db, row);
+            db.delete(
+                "grants",
+                "deadline<=? OR boot<>? OR pkg=?",
+                new String[] {"" + u.started, "" + boot, u.pkg});
+            if (boot >= 0) db.insertOrThrow("grants", null, meta);
+            db.setTransactionSuccessful();
+          } finally {
+            db.endTransaction();
+          }
+        });
+  }
+
+  void revoke(String id) {
+    run(
+        () ->
+            getWritableDatabase()
+                .delete(
+                    "grants", id == null ? null : "pkg=?", id == null ? null : new String[] {id}));
+  }
+
+  Map<String, Usage> resumeGrants(int boot, long now) {
+    Map<String, Usage> found = new HashMap<>();
+    SQLiteDatabase db = getWritableDatabase();
+    if (boot < 0) {
+      db.delete("grants", null, null);
+      return found;
+    }
+    db.delete(
+        "grants",
+        "boot<>? OR started>? OR deadline<=?",
+        new String[] {"" + boot, "" + now, "" + now});
+    try (Cursor c =
+        db.rawQuery(
+            "SELECT g.pkg,g.uid,g.started,g.deadline,g.original,g.occurrence,e.payload FROM grants"
+                + " g JOIN entries e ON e.uid=g.uid",
+            null)) {
+      while (c.moveToNext()) {
+        try {
+          Row r = new Row(new JSONObject(c.getString(6)));
+          if (!r.pkg.equals(c.getString(0))
+              || !r.id.equals(c.getString(1))
+              || !data.managed(r.pkg)
+              || r.kind == DECLINE
+              || r.legacy) continue;
+          Usage u =
+              new Usage(
+                  r.pkg,
+                  r.why,
+                  r.min,
+                  r.kind == EXTEND,
+                  c.getString(4),
+                  r.skipped,
+                  c.getLong(2),
+                  r.at,
+                  r.id);
+          if (u.started < 0 || u.deadline != c.getLong(3) || u.remaining(now) == 0) continue;
+          u.skipWindow = c.getString(5);
+          for (long[] span : r.spans) {
+            u.total += span[1] - span[0];
+            u.pieces.add(span);
+          }
+          if (u.total > now - u.started) continue;
+          u.away = now;
+          found.put(r.pkg, u);
+        } catch (JSONException | IllegalArgumentException corrupt) {
+          /* Never infer permission from damaged history. */
+        }
+      }
+    }
+    return found;
   }
 
   void run(Runnable job) {
@@ -215,6 +321,7 @@ final class Journal extends SQLiteOpenHelper {
     SQLiteDatabase db = getWritableDatabase();
     db.beginTransaction();
     try {
+      db.delete("grants", null, null);
       db.delete("entries", null, null);
       for (Row row : list) write(db, row);
       db.setTransactionSuccessful();

@@ -221,7 +221,7 @@ public class GuardTest {
   }
 
   @Test
-  public void exactDeadlineAcrossGrace() {
+  public void exactDeadlineAcrossAbsence() {
     begin(5);
     advance(120000);
     emit("launcher");
@@ -240,7 +240,7 @@ public class GuardTest {
   }
 
   @Test
-  public void graceDoesNotResetAfterAnotherNonTarget() {
+  public void thirtySecondsAwayDoesNotCancelGrant() {
     begin(5);
     advance(12000);
     emit("launcher");
@@ -248,8 +248,8 @@ public class GuardTest {
     emit("browser");
     advance(12000);
     emit(pkg);
-    assertNotNull(e.gate);
-    assertFalse(e.gate.ext);
+    assertNull(e.gate);
+    assertEquals(258000, e.run.remaining(SystemClock.elapsedRealtime()));
     assertEquals(12000, rows().get(0).used(0, Long.MAX_VALUE));
   }
 
@@ -294,6 +294,11 @@ public class GuardTest {
     assertNull(e.gate);
     emit("launcher");
     emit(pkg);
+    assertNull(e.gate);
+    assertEquals(225000, e.run.remaining(SystemClock.elapsedRealtime()));
+    emit("launcher");
+    advance(225000);
+    emit(pkg);
     assertNotNull(e.gate);
     assertEquals(0, e.gate.mode);
   }
@@ -334,8 +339,12 @@ public class GuardTest {
     emit("launcher");
     advance(31000);
     emit(pkg);
-    assertFalse(e.gate.block.isEmpty());
+    assertNull(e.gate);
+    assertTrue(e.run.skipped);
     assertTrue(rows().get(0).skipped);
+    app.data.p.edit().putString("windows", "127," + m + "," + (m + 5) % 1440).apply();
+    e.evaluate();
+    assertFalse(e.gate.block.isEmpty());
   }
 
   @Test
@@ -514,6 +523,10 @@ public class GuardTest {
     emit("home");
     advance(31000);
     emit(pkg);
+    assertNull(e.gate);
+    emit("home");
+    advance(88000);
+    emit(pkg);
     Gate g = e.gate;
     rows();
     advance(1);
@@ -563,5 +576,388 @@ public class GuardTest {
     assertEquals(1, rows().size());
     assertEquals("1,2,3", Options.get(d, "quick", pkg));
     assertFalse(d.p.contains("global"));
+  }
+
+  @Test
+  public void independentGrantsHaveFixedDeadlines() {
+    String b = "org.example.reader";
+    app.data.set("apps", b, true);
+    begin(5);
+    Usage one = e.run;
+    advance(60000);
+    emit("launcher");
+    emit(b);
+    assertNotNull(e.gate);
+    emit(pkg);
+    assertSame(one, e.run);
+    emit(b);
+    enter(10);
+    Usage two = e.run;
+    advance(60000);
+    emit(pkg);
+    assertSame(one, e.run);
+    assertNull(e.gate);
+    assertEquals(
+        one.started + 300000 - SystemClock.elapsedRealtime(),
+        one.remaining(SystemClock.elapsedRealtime()));
+    advance(60000);
+    emit("launcher");
+    advance(29000);
+    emit(pkg);
+    assertSame(one, e.run);
+    emit(b);
+    assertSame(two, e.run);
+    advance(121000);
+    assertNull(e.gate);
+    assertEquals(
+        two.started + 600000 - SystemClock.elapsedRealtime(),
+        two.remaining(SystemClock.elapsedRealtime()));
+    emit(pkg);
+    assertNotNull(e.gate);
+    assertFalse(e.gate.ext);
+    assertEquals(120000, one.total);
+    assertEquals(181000, two.total);
+    emit(b);
+    assertSame(two, e.run);
+    assertEquals(2, rows().size());
+  }
+
+  @Test
+  public void storedGrantExpiresOnRebootOrAtItsDeadline() {
+    begin(5);
+    Usage u = e.run;
+    advance(18000);
+    emit("launcher");
+    app.data.log.grant(u, 27);
+    rows();
+    advance(100000);
+    long now = SystemClock.elapsedRealtime();
+    Usage restored = app.data.log.resumeGrants(27, now).get(pkg);
+    assertNotNull(restored);
+    assertEquals(u.uid, restored.uid);
+    assertEquals(18000, restored.total);
+    assertEquals(182000, restored.remaining(now));
+    restored.enter(now);
+    restored.leave(now + 2000);
+    assertEquals(20000, restored.total);
+    assertTrue(app.data.log.resumeGrants(28, now).isEmpty());
+    app.data.log.grant(u, 27);
+    rows();
+    assertTrue(app.data.log.resumeGrants(27, u.deadline).isEmpty());
+  }
+
+  @Test
+  public void disconnectKeepsTimeButResetRevokesIt() {
+    begin(5);
+    Usage first = e.run;
+    advance(8000);
+    app.watcher.onUnbind(new android.content.Intent());
+    advance(60000);
+    attach();
+    emit(pkg);
+    assertSame(first, e.run);
+    assertEquals(8000, first.total);
+    app.data.flag("keep", true);
+    app.syncServices();
+    assertSame(first, e.run);
+    e.reset();
+    emit(pkg);
+    assertNotNull(e.gate);
+    assertNull(e.run);
+  }
+
+  @Test
+  public void sameBootRestoresIntoLatestFocusWithoutChargingGap() {
+    begin(5);
+    Usage before = e.run;
+    advance(9000);
+    emit("launcher");
+    app.data.log.grant(before, 39);
+    rows();
+    advance(61000);
+    e.grants.clear();
+    e.restoring = true;
+    emit(pkg);
+    assertNull(e.gate);
+    e.finishRestore(app.data.log.resumeGrants(39, SystemClock.elapsedRealtime()));
+    assertEquals(before.uid, e.run.uid);
+    assertEquals(9000, e.run.total);
+    advance(4000);
+    emit("launcher");
+    assertEquals(1, rows().size());
+    assertEquals(13000, rows().get(0).used(0, Long.MAX_VALUE));
+    app.data.set("apps", pkg, false);
+    e.invalidate(pkg);
+    app.data.set("apps", pkg, true);
+    emit(pkg);
+    assertNotNull(e.gate);
+  }
+
+  @Test
+  public void oldGraceDoesNotTransfer() {
+    app.data.p.edit().putInt("grace", 3600).apply();
+    try {
+      org.json.JSONObject json = Options.dump(app.data);
+      assertFalse(json.getJSONObject("defaults").has("grace"));
+      json.getJSONObject("defaults").put("grace", 0);
+      Options.Import cfg =
+          Options.parse(json.toString(), java.util.Collections.singletonMap(pkg, "A"));
+      assertFalse(cfg.settings.containsKey("grace"));
+    } catch (Exception ex) {
+      throw new AssertionError(ex);
+    }
+  }
+
+  static class FakeTask {
+    public android.content.ComponentName topActivity =
+        new android.content.ComponentName("org.example.focus", "Home");
+    public int userId = 0, displayId = 0;
+    public boolean isFocused = true, isVisible = true;
+  }
+
+  @Test
+  public void selectsFocusedTaskWithoutGeometry() {
+    FakeTask stale = new FakeTask(),
+        live = new FakeTask(),
+        remote = new FakeTask(),
+        hidden = new FakeTask();
+    stale.isFocused = false;
+    remote.displayId = 1;
+    hidden.isVisible = false;
+    assertSame(live, TaskSource.chooseFront(java.util.Arrays.asList(stale, remote, hidden, live)));
+    assertSame(stale, TaskSource.chooseFront(java.util.Arrays.asList(stale, hidden)));
+    assertFalse(TaskSource.possibleFront(stale));
+    assertFalse(TaskSource.possibleFront(remote));
+    assertFalse(TaskSource.possibleFront(hidden));
+    assertNull(TaskSource.chooseFront(java.util.Collections.emptyList()));
+    assertTrue(TaskSource.possibleFront(new Object()));
+  }
+
+  @Test
+  public void frameworkHasStopAndOwnerSignatures() throws Exception {
+    Class.forName("android.app.IActivityManager")
+        .getMethod("forceStopPackage", String.class, int.class);
+    Class.forName("android.app.ActivityManager").getMethod("getService");
+    Class.forName("android.app.AppGlobals").getMethod("getPackageManager");
+    Class.forName("android.content.pm.IPackageManager").getMethod("getPackagesForUid", int.class);
+  }
+
+  @Test
+  public void stopChecksPackageProfileAndFreshnessWithoutGeometry() {
+    FakeTask t = new FakeTask();
+    assertTrue(StopPolicy.matches(pkg, TaskSource.packageOf(t), TaskSource.userOf(t), 10234, 150));
+    assertFalse(StopPolicy.matches(pkg, "org.example.reader", 0, 10234, 1));
+    assertFalse(StopPolicy.matches(pkg, pkg, 0, 1010234, 10));
+    assertTrue(StopPolicy.matches(pkg, pkg, 10, 1010234, 10));
+    assertFalse(StopPolicy.matches(pkg, pkg, 0, 10234, 1001));
+    assertFalse(StopPolicy.matches(pkg, pkg, 0, 10234, -1));
+    assertFalse(StopPolicy.matches(pkg, pkg, -1, 10234, 100));
+    assertEquals(-1, TaskSource.userOf(new Object()));
+    assertNull(TaskSource.packageOf(null));
+    for (String p :
+        new String[] {
+          "android",
+          "com.android.systemui",
+          "com.android.dialer",
+          "app.timeguard.android",
+          "org.example.a;",
+          "org.example.a b",
+          "moe.shizuku.privileged.api"
+        }) assertFalse(StopPolicy.eligible(p));
+  }
+
+  static class Calls extends Binder {
+    int stops;
+    String target;
+    long id;
+
+    @Override
+    protected boolean onTransact(int code, Parcel p, Parcel answer, int flags) {
+      if (code == TaskSource.STOP) {
+        p.enforceInterface(TaskSource.ID);
+        assertNotNull(p.readStrongBinder());
+        id = p.readLong();
+        assertTrue(p.readLong() <= SystemClock.elapsedRealtime());
+        target = p.readString();
+        stops++;
+      }
+      return true;
+    }
+  }
+
+  Calls connect() {
+    Calls calls = new Calls();
+    app.bridge.ready = true;
+    app.bridge.remote = calls;
+    app.bridge.token = new Binder();
+    return calls;
+  }
+
+  @Test
+  public void firstDeclineOffersConsentAndSecondIsOneTap() {
+    attach();
+    Calls calls = connect();
+    emit(pkg);
+    Gate g = e.gate;
+    assertEquals(-1, g.root.getLayoutParams().width);
+    assertEquals("我不用了", g.home.getText().toString());
+    g.home.performClick();
+    assertTrue(g.showingRisk());
+    assertEquals(0, calls.stops);
+    g.home.performClick();
+    assertFalse(g.showingRisk());
+    assertFalse(app.data.b("stopAccepted", false));
+    g.home.performClick();
+    text(g.root, "启用并停止当前应用").performClick();
+    assertTrue(g.closing);
+    assertEquals(1, calls.stops);
+    assertEquals(pkg, calls.target);
+    g.home.performClick();
+    assertEquals(1, calls.stops);
+    e.stopResult(calls.id + 1, pkg, StopPolicy.OK);
+    e.stopResult(calls.id, "wrong.pkg", StopPolicy.OK);
+    assertSame(g, e.gate);
+    e.stopResult(calls.id, pkg, StopPolicy.OK);
+    assertNull(e.gate);
+    assertNull(e.run);
+    assertEquals(1, rows().size());
+    emit(pkg);
+    assertNull(e.gate);
+    advance(350);
+    emit(pkg);
+    assertNotNull(e.gate);
+    e.gate.home.performClick();
+    assertEquals(2, calls.stops);
+    assertFalse(e.gate.showingRisk());
+    assertTrue(e.grants.isEmpty());
+  }
+
+  @Test
+  public void backSwitchAndExpiredWaitNeverStop() {
+    begin(1);
+    Calls calls = connect();
+    app.data.flag("stopAccepted", true);
+    advance(61000);
+    Gate g = e.gate;
+    assertEquals("结束使用", g.home.getText().toString());
+    advance(40000);
+    assertEquals(0, calls.stops);
+    g.root.dispatchKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_BACK));
+    assertEquals(0, calls.stops);
+    emit("launcher");
+    advance(150);
+    assertNull(e.gate);
+    g.home.performClick();
+    assertEquals(0, calls.stops);
+    emit(pkg);
+    emit("browser");
+    e.gate.home.performClick();
+    assertEquals(0, calls.stops);
+    advance(180);
+    assertEquals(1, rows().size());
+  }
+
+  @Test
+  public void explicitEndPreservesOtherGrant() {
+    String b = "org.example.reader";
+    app.data.set("apps", b, true);
+    begin(5);
+    Usage first = e.run;
+    emit(b);
+    enter(1);
+    Calls calls = connect();
+    app.data.flag("stopAccepted", true);
+    advance(60000);
+    assertTrue(e.gate.ext);
+    e.gate.home.performClick();
+    assertEquals(1, calls.stops);
+    assertEquals(b, calls.target);
+    e.stopResult(calls.id, b, StopPolicy.OK);
+    emit(pkg);
+    assertSame(first, e.run);
+    assertEquals(2, rows().size());
+  }
+
+  @Test
+  public void ignoredRepliesAndTimeoutDoNotRetryOrStopOtherApps() {
+    attach();
+    Calls calls = connect();
+    app.data.flag("stopAccepted", true);
+    emit(pkg);
+    Gate g = e.gate;
+    g.home.performClick();
+    assertTrue(g.closing);
+    advance(2100);
+    assertFalse(g.closing);
+    assertEquals(1, calls.stops);
+    e.stopResult(calls.id, pkg, StopPolicy.OK);
+    assertSame(g, e.gate);
+    g.home.performClick();
+    String b = "org.example.reader";
+    app.data.set("apps", b, true);
+    emit(b);
+    Gate other = e.gate;
+    e.stopResult(calls.id, pkg, StopPolicy.OK);
+    assertSame(other, e.gate);
+    assertEquals(b, e.foreground);
+    assertEquals(2, calls.stops);
+    app.bridge.lost("test");
+    other.home.performClick();
+    assertEquals(2, calls.stops);
+  }
+
+  @Test
+  public void optOutAndUnavailableChannelNeverSubmitStop() {
+    attach();
+    emit(pkg);
+    Gate g = e.gate;
+    g.home.performClick();
+    assertFalse(g.showingRisk());
+    assertFalse(g.closing);
+    Calls calls = connect();
+    app.data.flag("stopEnabled", false);
+    app.data.flag("stopAccepted", true);
+    g.home.performClick();
+    assertEquals(0, calls.stops);
+    assertFalse(optionsDump().contains("stopAccepted"));
+  }
+
+  private String optionsDump() {
+    try {
+      return Options.dump(app.data).toString();
+    } catch (Exception ex) {
+      throw new AssertionError(ex);
+    }
+  }
+
+  @Test
+  public void restoringTwoGrantsPreservesTheirSeparateDeadlines() {
+    String b = "org.example.reader";
+    app.data.set("apps", b, true);
+    begin(5);
+    Usage first = e.run;
+    advance(8000);
+    emit(b);
+    enter(2);
+    Usage second = e.run;
+    advance(4000);
+    emit("home");
+    app.data.log.grant(first, 82);
+    app.data.log.grant(second, 82);
+    rows();
+    e.grants.clear();
+    e.restoring = true;
+    emit(b);
+    emit(pkg);
+    e.finishRestore(app.data.log.resumeGrants(82, SystemClock.elapsedRealtime()));
+    assertEquals(first.uid, e.run.uid);
+    assertEquals(first.deadline, e.run.deadline);
+    emit(b);
+    assertEquals(second.uid, e.run.uid);
+    assertEquals(second.deadline, e.run.deadline);
+    assertEquals(2, rows().size());
+    e.reset();
+    rows();
+    assertTrue(app.data.log.resumeGrants(82, SystemClock.elapsedRealtime()).isEmpty());
   }
 }

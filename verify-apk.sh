@@ -10,7 +10,7 @@ info=$("$bt/aapt" dump badging "$apk")
 echo "$info"
 perms=$("$bt/aapt" dump permissions "$apk")
 echo "$perms"
-grep -Fq "name='app.timeguard.android' versionCode='200' versionName='2.0.0'" <<<"$info"
+grep -Fq "name='app.timeguard.android' versionCode='211' versionName='2.1.1'" <<<"$info"
 grep -Fq "launchable-activity: name='app.timeguard.android.Main'" <<<"$info"
 denied='android.permission.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE|CHANGE_NETWORK_STATE|CHANGE_WIFI_STATE|QUERY_ALL_PACKAGES|PACKAGE_USAGE_STATS)'
 if grep -Eq "$denied" <<<"$info" || grep -Eq "uses-permission: name='$denied'" <<<"$perms"; then
@@ -20,7 +20,7 @@ fi
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 "$bt/dexdump" "$apk" > "$work/dex"
-for name in App Backup Boot Bridge Data Engine Gate Journal Keep Main Records WindowRule Usage OptionDialogs Options Policy TaskSource Ui Watcher; do
+for name in App Backup Boot Bridge Data Engine Gate Journal Keep Main Records WindowRule Usage OptionDialogs Options Policy TaskSource StopPolicy Ui Watcher; do
   grep -Fq "'Lapp/timeguard/android/$name;'" "$work/dex"
 done
 grep -Fq "'Lrikka/shizuku/ShizukuProvider;'" "$work/dex"

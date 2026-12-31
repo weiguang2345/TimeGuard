@@ -9,7 +9,7 @@ final class Bridge implements ServiceConnection {
   final App a;
   final Shizuku.UserServiceArgs args;
   boolean bound, ready, unsupported;
-  IBinder remote;
+  IBinder remote, token;
   String info = "未连接", lastError = "";
   int failures;
   final Runnable timeout = this::onTimeout;
@@ -47,7 +47,7 @@ final class Bridge implements ServiceConnection {
         new Shizuku.UserServiceArgs(new ComponentName(a, TaskSource.class))
             .daemon(false)
             .processNameSuffix("window")
-            .version(200)
+            .version(211)
             .tag("timeguard-window");
     Shizuku.addBinderReceivedListenerSticky(
         () ->
@@ -121,6 +121,8 @@ final class Bridge implements ServiceConnection {
     bound = false;
     ready = false;
     remote = null;
+    token = null;
+    a.engine.stopChannelLost();
     if (was)
       try {
         Shizuku.unbindUserService(args, this, true);
@@ -133,11 +135,13 @@ final class Bridge implements ServiceConnection {
     generation++;
     ready = false;
     remote = null;
+    token = null;
+    a.engine.stopChannelLost();
     bound = false;
     a.ui.removeCallbacks(timeout);
     if (was && a.useS()) report(reason);
     else info = reason;
-    if (!a.useA()) a.engine.reset();
+    if (!a.useA()) a.engine.clearFocus();
     if (was) reconnect();
     a.changed();
   }
@@ -151,6 +155,29 @@ final class Bridge implements ServiceConnection {
       remote.transact(code, p, null, IBinder.FLAG_ONEWAY);
     } catch (Exception e) {
       lost("连接中断");
+    } finally {
+      p.recycle();
+    }
+  }
+
+  boolean stopPackage(String pkg, long request) {
+    if (!a.shReady()
+        || remote == null
+        || token == null
+        || !StopPolicy.eligible(pkg)
+        || !a.data.managed(pkg)
+        || !a.data.b("stopAccepted", false)
+        || !a.data.b("stopEnabled", true)) return false;
+    Parcel p = Parcel.obtain();
+    try {
+      p.writeInterfaceToken(TaskSource.ID);
+      p.writeStrongBinder(token);
+      p.writeLong(request);
+      p.writeLong(SystemClock.elapsedRealtime());
+      p.writeString(pkg);
+      return remote.transact(TaskSource.STOP, p, null, IBinder.FLAG_ONEWAY);
+    } catch (Exception failure) {
+      return false;
     } finally {
       p.recycle();
     }
@@ -179,53 +206,66 @@ final class Bridge implements ServiceConnection {
     }
     send(
         TaskSource.REGISTER,
-        new Binder() {
-          @Override
-          protected boolean onTransact(int code, Parcel p, Parcel r, int flags)
-              throws RemoteException {
-            if (code == TaskSource.RESULT) {
-              p.enforceInterface(TaskSource.ID);
-              boolean ok = p.readInt() != 0, enable = p.readInt() != 0;
-              a.ui.postDelayed(
-                  () -> {
-                    if (epoch != generation) return;
-                    a.toast(
-                        ok && a.data.exempt() == enable
-                            ? (enable ? "TimeGuard 已加入电池优化例外" : "已恢复系统电池优化")
-                            : "系统未允许，请到电池设置中手动调整");
-                    a.changed();
-                  },
-                  500);
-              return true;
-            }
-            if (code != TaskSource.UPDATE) return super.onTransact(code, p, r, flags);
-            p.enforceInterface(TaskSource.ID);
-            String pkg = p.readString();
-            long when = p.readLong();
-            a.ui.post(
-                () -> {
-                  if (epoch != generation || !a.useS()) return;
-                  if (pkg == null || pkg.isEmpty()) {
-                    unsupported = true;
-                    release();
-                    report("系统不支持任务监听");
-                    a.changed();
-                    return;
-                  }
-                  if (!ready) {
-                    ready = true;
-                    a.data.flag("shUsed", true);
-                    failures = 0;
-                    lastError = "";
-                    a.ui.removeCallbacks(timeout);
-                    info = "任务监听已连接";
-                    a.changed();
-                  }
-                  if (a.shReady()) a.engine.event(pkg, when, true);
-                });
-            return true;
-          }
-        });
+        token =
+            new Binder() {
+              @Override
+              protected boolean onTransact(int code, Parcel p, Parcel r, int flags)
+                  throws RemoteException {
+                if (code == TaskSource.STOP_RESULT) {
+                  p.enforceInterface(TaskSource.ID);
+                  long seq = p.readLong();
+                  String target = p.readString();
+                  int status = p.readInt();
+                  a.ui.post(
+                      () -> {
+                        if (epoch == generation) a.engine.stopResult(seq, target, status);
+                      });
+                  return true;
+                }
+                if (code == TaskSource.RESULT) {
+                  p.enforceInterface(TaskSource.ID);
+                  boolean ok = p.readInt() != 0, enable = p.readInt() != 0;
+                  a.ui.postDelayed(
+                      () -> {
+                        if (epoch != generation) return;
+                        a.toast(
+                            ok && a.data.exempt() == enable
+                                ? (enable ? "TimeGuard 已加入电池优化例外" : "已恢复系统电池优化")
+                                : "系统未允许，请到电池设置中手动调整");
+                        a.changed();
+                      },
+                      500);
+                  return true;
+                }
+                if (code != TaskSource.UPDATE) return super.onTransact(code, p, r, flags);
+                p.enforceInterface(TaskSource.ID);
+                String pkg = p.readString();
+                long when = p.readLong();
+
+                a.ui.post(
+                    () -> {
+                      if (epoch != generation || !a.useS()) return;
+                      if (pkg == null || pkg.isEmpty()) {
+                        unsupported = true;
+                        release();
+                        report("系统不支持任务监听");
+                        a.changed();
+                        return;
+                      }
+                      if (!ready) {
+                        ready = true;
+                        a.data.flag("shUsed", true);
+                        failures = 0;
+                        lastError = "";
+                        a.ui.removeCallbacks(timeout);
+                        info = "任务监听已连接";
+                        a.changed();
+                      }
+                      if (a.shReady()) a.engine.event(pkg, when, true);
+                    });
+                return true;
+              }
+            });
   }
 
   @Override
